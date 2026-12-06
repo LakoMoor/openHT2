@@ -27,17 +27,44 @@ pub fn decode_wave(data:&[u8])->Result<ht2_formats::avi::PcmAudio,String> {
     Ok(ht2_formats::avi::PcmAudio{channels,sample_rate:rate,samples})
 }
 
+/// Load any WAV entry from `COMMON/common1.res` (`SOUNDFILES` section).
+pub fn load_common_sound(game: &std::path::Path, entry_name: &str) -> Result<ht2_formats::avi::PcmAudio, String> {
+    let path = game.join("COMMON").join("common1.res");
+    let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let archive = ht2_formats::res::Res::parse(&bytes).map_err(|e| e.to_string())?;
+    for section in archive.sections {
+        if let ht2_formats::res::Section::Files { kind, entries } = section {
+            if kind == "SOUNDFILES" {
+                for entry in entries {
+                    if entry.name().eq_ignore_ascii_case(entry_name) {
+                        return decode_wave(entry.data);
+                    }
+                }
+            }
+        }
+    }
+    Err(format!("sound {entry_name} not found in {}", path.display()))
+}
+
 /// The original scene binds antiradarSound and falls back to hornSound.
 /// Read only the installed archive; no original audio is included in the repo.
 pub fn load_radar_sound(game:&std::path::Path)->Result<ht2_formats::avi::PcmAudio,String> {
-    let path=game.join("COMMON").join("common1.res");let bytes=std::fs::read(&path).map_err(|e|format!("{}: {e}",path.display()))?;
-    let archive=ht2_formats::res::Res::parse(&bytes).map_err(|e|e.to_string())?;
-    let mut radar=None;let mut horn=None;
-    for section in archive.sections {if let ht2_formats::res::Section::Files{kind,entries}=section {if kind=="SOUNDFILES" {for entry in entries {
-        if entry.name().eq_ignore_ascii_case("snd\\antiradar.wav") {radar=Some(entry.data);}
-        if entry.name().eq_ignore_ascii_case("snd\\horn.wav") {horn=Some(entry.data);}
-    }}}}
-    decode_wave(radar.or(horn).ok_or("radar and horn sound not found")?)
+    load_common_sound(game, "snd\\antiradar.wav").or_else(|_| load_common_sound(game, "snd\\horn.wav"))
+}
+
+/// Truck air horn (`snd\horn.wav`) from `COMMON/common1.res`.
+pub fn load_horn_sound(game: &std::path::Path) -> Result<ht2_formats::avi::PcmAudio, String> {
+    load_common_sound(game, "snd\\horn.wav")
+}
+
+/// Truck engine idle (`snd\idle.wav`) and full-load (`snd\full.wav`) loops from `COMMON/common1.res`.
+pub fn load_engine_sounds(game: &std::path::Path) -> Result<(ht2_formats::avi::PcmAudio, ht2_formats::avi::PcmAudio), String> {
+    Ok((load_common_sound(game, "snd\\idle.wav")?, load_common_sound(game, "snd\\full.wav")?))
+}
+
+/// Pitch multiplier for engine playback as a function of engine RPM.
+pub fn engine_pitch(rpm: f32) -> f32 {
+    (0.75 + (rpm.max(0.0) / 2600.0) * 0.75).clamp(0.7, 1.6)
 }
 
 #[cfg(test)]
@@ -51,10 +78,25 @@ mod wave_tests {
         assert!(decode_wave(&data[..data.len()-1]).is_err());
     }
     #[test]
+    fn engine_pitch_stays_bounded() {
+        assert!((engine_pitch(0.0) - 0.75).abs() < 1e-5);
+        assert!(engine_pitch(2600.0) > engine_pitch(800.0));
+        assert!((engine_pitch(10000.0) - 1.6).abs() < 1e-5);
+    }
+    #[test]
     #[ignore="requires HT2_GAME installed game data"]
     fn loads_installed_radar_sound() {
         let game=std::path::PathBuf::from(std::env::var("HT2_GAME").unwrap());let pcm=load_radar_sound(&game).unwrap();
         assert_eq!((pcm.channels,pcm.sample_rate),(1,11025));assert!(!pcm.samples.is_empty());
+    }
+    #[test]
+    #[ignore="requires HT2_GAME installed game data"]
+    fn loads_installed_horn_and_engine_sounds() {
+        let game = std::path::PathBuf::from(std::env::var("HT2_GAME").unwrap());
+        let horn = load_horn_sound(&game).unwrap();
+        assert!(!horn.samples.is_empty());
+        let (idle, full) = load_engine_sounds(&game).unwrap();
+        assert!(!idle.samples.is_empty() && !full.samples.is_empty());
     }
 }
 #[cfg(windows)]
@@ -192,6 +234,80 @@ impl RadarSound {
             let samples=self.sample.samples.iter().map(|&v|(f32::from(v)*gain) as i16).collect();
             self.active=Some(Playback::play(ht2_formats::avi::PcmAudio{channels:self.sample.channels,sample_rate:self.sample.sample_rate,samples})?);
             self.gain=Some(gain);
+        }
+        Ok(())
+    }
+}
+
+/// Horn player: loops `snd\horn.wav` while the player holds `H`.
+#[cfg(windows)]
+pub struct HornSound {
+    sample: ht2_formats::avi::PcmAudio,
+    active: Option<Playback>,
+}
+#[cfg(windows)]
+impl HornSound {
+    pub fn load(game: &std::path::Path) -> Result<Self, String> {
+        Ok(Self { sample: load_horn_sound(game)?, active: None })
+    }
+    pub fn update(&mut self, pressed: bool) -> Result<(), String> {
+        if !pressed {
+            self.active = None;
+            return Ok(());
+        }
+        let restart = match &self.active {
+            Some(cur) => cur.finished()?,
+            None => true,
+        };
+        if restart {
+            self.active = None;
+            let samples = self.sample.samples.iter().map(|&v| (f32::from(v) * 0.6) as i16).collect();
+            self.active = Some(Playback::play(ht2_formats::avi::PcmAudio {
+                channels: self.sample.channels,
+                sample_rate: self.sample.sample_rate,
+                samples,
+            })?);
+        }
+        Ok(())
+    }
+}
+
+/// Engine sound player: switches between `snd\idle.wav` and `snd\full.wav` with RPM pitch scaling.
+#[cfg(windows)]
+pub struct EngineSound {
+    idle: ht2_formats::avi::PcmAudio,
+    full: ht2_formats::avi::PcmAudio,
+    active: Option<Playback>,
+    full_mode: bool,
+}
+#[cfg(windows)]
+impl EngineSound {
+    pub fn load(game: &std::path::Path) -> Result<Self, String> {
+        let (idle, full) = load_engine_sounds(game)?;
+        Ok(Self { idle, full, active: None, full_mode: false })
+    }
+    pub fn update(&mut self, running: bool, rpm: f32, throttle: f32) -> Result<(), String> {
+        if !running {
+            self.active = None;
+            return Ok(());
+        }
+        let want_full = throttle > 0.15 || rpm > 1300.0;
+        let restart = match &self.active {
+            Some(cur) => want_full != self.full_mode || cur.finished()?,
+            None => true,
+        };
+        if restart {
+            self.active = None;
+            self.full_mode = want_full;
+            let src = if want_full { &self.full } else { &self.idle };
+            let rate = ((src.sample_rate as f32) * engine_pitch(rpm)).round().max(4000.0) as u32;
+            let gain = if want_full { 0.30 } else { 0.22 };
+            let samples = src.samples.iter().map(|&v| (f32::from(v) * gain) as i16).collect();
+            self.active = Some(Playback::play(ht2_formats::avi::PcmAudio {
+                channels: src.channels,
+                sample_rate: rate,
+                samples,
+            })?);
         }
         Ok(())
     }

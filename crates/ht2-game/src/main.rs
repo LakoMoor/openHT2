@@ -610,6 +610,10 @@ struct Game {
     cockpit:Option<cockpit::Cockpit>,
     #[cfg(windows)]
     radar_sound:Option<audio::RadarSound>,
+    #[cfg(windows)]
+    horn_sound: Option<audio::HornSound>,
+    #[cfg(windows)]
+    engine_sound: Option<audio::EngineSound>,
     movie: Option<movie::Player>,
     movie_mode: Option<u32>,
     menu_mode: Option<u32>,
@@ -746,11 +750,15 @@ impl Game {
             .and_then(|t|match cockpit::Cockpit::load(&mut renderer,&world.game_dir,&t.cabin,world.models.fallback_cabin.as_deref(),t.tank){Ok(c)=>Some(c),Err(e)=>{eprintln!("cockpit: {e}");None}});
         #[cfg(windows)]
         let radar_sound=match audio::RadarSound::load(&world.game_dir){Ok(s)=>Some(s),Err(e)=>{eprintln!("radar sound: {e}");None}};
+        #[cfg(windows)]
+        let horn_sound = match audio::HornSound::load(&world.game_dir) { Ok(s) => Some(s), Err(e) => { eprintln!("horn sound: {e}"); None } };
+        #[cfg(windows)]
+        let engine_sound = match audio::EngineSound::load(&world.game_dir) { Ok(s) => Some(s), Err(e) => { eprintln!("engine sound: {e}"); None } };
         let effects=match effects::Effects::load(&mut renderer,&world.game_dir){Ok(e)=>Some(e),Err(e)=>{eprintln!("effects: {e}");None}};
         let weather = fs::read_to_string(world.game_dir.join("WEATHER.INI"))
             .map(|s| ht2_formats::weather::WeatherFile::parse(&s))
             .unwrap_or_else(|_| ht2_formats::weather::WeatherFile::parse(""));
-        let mut game = Game { effects,cockpit,#[cfg(windows)] radar_sound,renderer, textures, truck_objects, trucks: HashMap::new(), traffic_objects, weather, day_hour: 10.0, world, movie: None, movie_mode: None, menu_mode: None, shown_menu: None, menu_buttons: Default::default(), action_index: 0, media_error: None };
+        let mut game = Game { effects,cockpit,#[cfg(windows)] radar_sound,#[cfg(windows)] horn_sound,#[cfg(windows)] engine_sound,renderer, textures, truck_objects, trucks: HashMap::new(), traffic_objects, weather, day_hour: 10.0, world, movie: None, movie_mode: None, menu_mode: None, shown_menu: None, menu_buttons: Default::default(), action_index: 0, media_error: None };
         game.update_sky(0.0);
         game.place_truck();
         game
@@ -1037,7 +1045,11 @@ impl ApplicationHandler for App {
                 let Some(g) = self.gfx.as_mut() else { return };
                 if g.game.update_media((g.config.width, g.config.height)) {
                     #[cfg(windows)]
-                    if let Some(sound)=&mut g.game.radar_sound {if let Err(e)=sound.update(None){eprintln!("radar sound: {e}");g.game.radar_sound=None;}}
+                    {
+                        if let Some(sound)=&mut g.game.radar_sound {if let Err(e)=sound.update(None){eprintln!("radar sound: {e}");g.game.radar_sound=None;}}
+                        if let Some(sound) = &mut g.game.horn_sound { if let Err(e) = sound.update(false) { eprintln!("horn sound: {e}"); g.game.horn_sound = None; } }
+                        if let Some(sound) = &mut g.game.engine_sound { if let Err(e) = sound.update(false, 0.0, 0.0) { eprintln!("engine sound: {e}"); g.game.engine_sound = None; } }
+                    }
                     self.acc = 0.0;
                 } else {
                     while self.acc >= STEP {
@@ -1047,6 +1059,13 @@ impl ApplicationHandler for App {
                         #[cfg(windows)]
                         if let Some(sound)=&mut g.game.radar_sound {if let Err(e)=sound.update(g.game.world.vehicle.radar_sound()){eprintln!("radar sound: {e}");g.game.radar_sound=None;}}
                         self.acc -= STEP;
+                    }
+                    #[cfg(windows)]
+                    {
+                        let horn = self.keys.contains(&KeyCode::KeyH);
+                        if let Some(sound) = &mut g.game.horn_sound { if let Err(e) = sound.update(horn) { eprintln!("horn sound: {e}"); g.game.horn_sound = None; } }
+                        let rpm = g.game.world.vehicle.rpm();
+                        if let Some(sound) = &mut g.game.engine_sound { if let Err(e) = sound.update(true, rpm, input.throttle) { eprintln!("engine sound: {e}"); g.game.engine_sound = None; } }
                     }
                 }
                 g.game.place_truck();
