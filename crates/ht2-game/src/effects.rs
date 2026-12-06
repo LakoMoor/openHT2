@@ -26,6 +26,7 @@ pub struct Effects {
     /// Address of the stand-in vehicle scene object inside `mem`.
     scene_at: u32,
     previous_speed: f32,
+    emit_acc: f32,
 }
 
 fn effect_material_names(res_path: &Path) -> Result<Vec<String>, String> {
@@ -124,7 +125,7 @@ fn fill_scene(m: &mut Mem) -> u32 {
 /// Dust level of each wheel by the ported `0x55059f..0x5506cd`. STAND-INS: the physics object it reads is a
 /// temporary one (forward speed from the vehicle, no sideslip, four wheels on a loose surface of kind 6,
 /// mass 8000), swapped in for the call only because the wheel branches of `0x551970` use `+0x5460 == 0`.
-fn wheel_levels(m: &mut Mem, scene: u32, speed: f32) {
+fn wheel_levels(m: &mut Mem, scene: u32, speed: f32, surfaces: [u32; 4]) {
     let owner = m.u32(scene + 0x13ff0);
     let saved: Vec<(u32, u32)> = [0x5460, 0x2aac, 0x28bc, 0x19c].into_iter().map(|o| (o, m.u32(scene + o))).collect();
     m.set_u32(scene + 0x5460, owner);
@@ -134,12 +135,13 @@ fn wheel_levels(m: &mut Mem, scene: u32, speed: f32) {
     m.set_f32(owner + 0x332c, speed);
     m.set_f32(owner + 0x3330, 0.0);
     m.set_u32(owner + 0x3344, 0);
-    for i in 0..4u32 {
-        m.set_i16(owner + 0xf8 * i + 0x2b68, 1);
+    for (idx, &surf) in surfaces.iter().enumerate() {
+        let i = idx as u32;
+        m.set_i16(owner + 0xf8 * i + 0x2b68, i16::from(surf != 0));
         m.set_u32(owner + 0x3444 + 4 * i, 0);
         m.set_u32(owner + 0xf8 * i + 0x2bd4, owner + 0x3800 + 0x40 * i);
-        m.set_u32(owner + 0xf8 * i + 0x2bdc, 1);
-        m.set_u32(owner + 0x3800 + 0x40 * i + 4, 6);
+        m.set_u32(owner + 0xf8 * i + 0x2bdc, u32::from(surf != 0));
+        m.set_u32(owner + 0x3800 + 0x40 * i + 4, surf);
     }
     ht2_sim::instruments::scene_wheel_levels(m, scene);
     for (o, v) in saved {
@@ -148,7 +150,7 @@ fn wheel_levels(m: &mut Mem, scene: u32, speed: f32) {
 }
 
 /// One fixed step of the vehicle scene effects: fill the stand-in scene from the vehicle and run the ported `0x551970`.
-fn run_scene_effects(m: &mut Mem, world: &mut ParticleWorld, scene: u32, body: Mat4, speed: f32, throttle: f32, event: u32) {
+fn run_scene_effects(m: &mut Mem, world: &mut ParticleWorld, scene: u32, body: Mat4, speed: f32, throttle: f32, event: u32, surfaces: [u32; 4]) {
     let c = body.to_cols_array();
     let cols = [c[0], c[1], c[2], c[4], c[5], c[6], c[8], c[9], c[10], c[12], c[13], c[14]];
     for (i, v) in cols.into_iter().enumerate() {
@@ -158,7 +160,7 @@ fn run_scene_effects(m: &mut Mem, world: &mut ParticleWorld, scene: u32, body: M
     for i in 0..3 {
         m.set_f32(scene + 0x1b0 + i as u32 * 4, velocity[i]);
     }
-    wheel_levels(m, scene, speed);
+    wheel_levels(m, scene, speed, surfaces);
     let cfg = m.u32(scene + 0x5454);
     m.set_f32(cfg + 8, (1.0 - throttle.clamp(0.0, 1.0)) * 1.2);
     // The impact event of `0x4ff800` (`[owner+0x3c18]`, the field `0x548250` reads as `[param_3+0x1228]`) feeds the
@@ -182,19 +184,20 @@ impl Effects {
         let index = names.iter().cloned().enumerate().map(|(i, n)| (n, i)).collect();
         let n = names.len();
         let scene_at = fill_scene(&mut mem);
-        Ok(Self { mem, world, scene, textures, objects: vec![Vec::new(); n], index, used: vec![0; n], scene_at, previous_speed: 0.0 })
+        Ok(Self { mem, world, scene, textures, objects: vec![Vec::new(); n], index, used: vec![0; n], scene_at, previous_speed: 0.0, emit_acc: 0.0 })
     }
 
     /// Fixed-step emission for the truck at `body` (model matrix, +Y forward, +Z up) moving at `speed`.
-    /// The original decides this in `0x551970` from the vehicle object; here its scene fields are filled
-    /// from the ported vehicle and the ported branches (`scene_wheel_requests`, `scene_exhaust_branch`)
-    /// run on them in the original order. STAND-INS are listed in `fill_scene`.
-    pub fn emit(&mut self, body: Mat4, speed: f32, throttle: f32, event: u32) {
-        // STAND-IN: the autopilot demo does not run the powertrain input, so accelerating counts as full throttle
-        let throttle = if throttle > 0.0 || speed > self.previous_speed { throttle.max(if speed > self.previous_speed { 1.0 } else { 0.0 }) } else { 0.0 };
+    pub fn emit(&mut self, body: Mat4, speed: f32, throttle: f32, event: u32, surfaces: [u32; 4], dt: f32) {
+        let throttle = if throttle > 0.0 || speed > self.previous_speed { throttle.max(if speed > self.previous_speed { 0.7 } else { 0.0 }) } else { 0.0 };
         self.previous_speed = speed;
+        self.emit_acc += dt;
+        if event == 0 && self.emit_acc < 0.055 {
+            return;
+        }
+        self.emit_acc = 0.0;
         let Self { mem, world, scene_at, .. } = self;
-        run_scene_effects(mem, world, *scene_at, body, speed, throttle, event);
+        run_scene_effects(mem, world, *scene_at, body, speed, throttle, event, surfaces);
     }
 
     pub fn tick(&mut self, dt: f64) {
@@ -233,7 +236,7 @@ impl Effects {
             }
             let id = self.objects[i][self.used[i]];
             self.used[i] += 1;
-            let scale = if q.material.starts_with("mvapor") || q.material.starts_with("msmoke") { 0.35 } else { 0.55 };
+            let scale = if q.material.starts_with("mvapor") || q.material.starts_with("msmoke") { 0.20 } else { 0.28 };
             let (w, h) = ((q.width.abs() * scale).max(0.01), (q.height.abs() * scale).max(0.01));
             let model = Mat4::from_cols(right.extend(0.0) * w, up.extend(0.0) * h, forward.extend(0.0), Vec4::new(q.position[0], q.position[1], q.position[2], 1.0));
             renderer.set_model(id, model);
@@ -258,9 +261,9 @@ mod tests {
     #[test]
     fn effect_event_makes_flashes() {
         let (mut m, mut w, scene) = rig();
-        run_scene_effects(&mut m, &mut w, scene, Mat4::IDENTITY, 0.0, 0.0, 0);
+        run_scene_effects(&mut m, &mut w, scene, Mat4::IDENTITY, 0.0, 0.0, 0, [1; 4]);
         assert_eq!(w.count_class(&m, 0x650ed8), 0);
-        run_scene_effects(&mut m, &mut w, scene, Mat4::IDENTITY, 0.0, 0.0, 1);
+        run_scene_effects(&mut m, &mut w, scene, Mat4::IDENTITY, 0.0, 0.0, 1, [1; 4]);
         assert_eq!(w.count_class(&m, 0x650ed8), 2);
     }
 }

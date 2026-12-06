@@ -1288,4 +1288,21 @@ impl SimCar {
     pub fn wheel_drop(&self, k: usize) -> f32 {
         self.m.f32(CAR + 0xdd8 + 4 * k as u32) - 0.75 * self.m.f32(CAR + 0x1f9c + 4 * k as u32)
     }
+
+    /// Surface kind under each of the 4 wheels (1 = asphalt/clean road, 6 = loose dirt/grass).
+    pub fn wheel_surfaces(&self) -> [u32; 4] {
+        std::array::from_fn(|i| {
+            let on_ground = self.m.i16(CAR + 0xf8 * i as u32 + 0x2b68) != 0;
+            if !on_ground {
+                return 0;
+            }
+            let surf_ptr = self.m.u32(CAR + 0xf8 * i as u32 + 0x2bd4);
+            if surf_ptr == 0 {
+                1
+            } else {
+                let kind = self.m.u32(surf_ptr + 4);
+                if kind == 0 { 1 } else { kind }
+            }
+        })
+    }
 }

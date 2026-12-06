@@ -10,6 +10,7 @@ pub const MODE_DRIVER: u32 = 104;
 pub const MODE_CONTROLS: u32 = 105;
 pub const MODE_EXIT: u32 = 106;
 pub const MODE_MAP: u32 = 107;
+pub const MODE_LOADING: u32 = 108;
 
 /// Truck dealership catalogue: `(model_prefix, display_name, esc16_preview_mask, price)`.
 pub const DEALER_OFFERS: [(&str, &str, &str, f64); 5] = [
@@ -717,6 +718,22 @@ fn draw_world_map(game: &Path, size: (u32, u32), world: Option<&ht2_sim::world::
 
 pub fn screen_input(game: &Path, mode: u32, family: u32, size: (u32, u32),
     world: Option<&ht2_sim::world::World>, input: Option<&Buttons>) -> Result<Vec<u8>, String> {
+    if mode == MODE_LOADING {
+        let raw = load_res_entry(game, "COMMON\\ind16.RES", "m16\\loadpix.txr")?;
+        let bg = ht2_formats::txr::decode(&raw).map_err(|e| e.to_string())?;
+        let (w, h) = size;
+        let mut rgba = vec![0u8; w as usize * h as usize * 4];
+        for y in 0..h as usize {
+            let sy = (y * bg.height as usize) / h as usize;
+            for x in 0..w as usize {
+                let sx = (x * bg.width as usize) / w as usize;
+                let src = (sy * bg.width as usize + sx) * 4;
+                let dst = (y * w as usize + x) * 4;
+                rgba[dst..dst + 4].copy_from_slice(&bg.rgba[src..src + 4]);
+            }
+        }
+        return Ok(rgba);
+    }
     if mode == MODE_MAP {
         return draw_world_map(game, size, world, input);
     }

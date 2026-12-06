@@ -424,20 +424,20 @@ fn cab_view_proj(v: &Vehicle, eye: Vec3, tilt:f32, size: (u32,u32)) -> camera::F
 /// Chase camera pose with ground/geometry pull-in so the eye stays clear of walls and terrain.
 fn chase_from(pos: Vec3, fwd: Vec3, size: (u32, u32)) -> camera::Frame {
     let fwd = fwd.with_z(0.0).normalize_or(Vec3::Y);
-    let eye = pos - fwd * 18.5 + Vec3::Z * 5.2;
-    let target = pos + fwd * 2.0 + Vec3::Z * 1.6;
+    let eye = pos - fwd * 19.0 + Vec3::Z * 5.2;
+    let target = pos + fwd * 4.0 + Vec3::Z * 1.9;
     camera::from_pose(eye, target, Vec3::Z, size)
 }
 
 fn chase_from_ground(pos: Vec3, fwd: Vec3, ground: &Ground, size: (u32, u32)) -> camera::Frame {
     let fwd = fwd.with_z(0.0).normalize_or(Vec3::Y);
-    let mut eye = pos - fwd * 18.5 + Vec3::Z * 5.2;
+    let mut eye = pos - fwd * 19.0 + Vec3::Z * 5.2;
     if let Some(gz) = ground.height_at(eye.x, eye.y, eye.z + 5.0, 0.0) {
-        if eye.z < gz + 1.8 {
-            eye.z = gz + 1.8;
+        if eye.z < gz + 1.6 {
+            eye.z = gz + 1.6;
         }
     }
-    let target = pos + fwd * 2.0 + Vec3::Z * 1.6;
+    let target = pos + fwd * 4.0 + Vec3::Z * 1.9;
     camera::from_pose(eye, target, Vec3::Z, size)
 }
 
@@ -642,6 +642,8 @@ struct Game {
     repair_sfx: Option<audio::OneShotSound>,
     #[cfg(windows)]
     order_sfx: Option<audio::OneShotSound>,
+    #[cfg(windows)]
+    start_sfx: Option<audio::OneShotSound>,
     movie: Option<movie::Player>,
     movie_mode: Option<u32>,
     menu_mode: Option<u32>,
@@ -820,6 +822,8 @@ impl Game {
         self.renderer.clear_movie();
         let (p, h, _) = self.world.spawn;
         self.world.vehicle = self.world.vehicle.respawned(p, h, &self.world.ground);
+        #[cfg(windows)]
+        if let Some(sfx) = &mut self.start_sfx { let _ = sfx.trigger(); }
         let map_dir = self.world.game_dir.join("ENV");
         if map_dir.join("GAME.CNF").is_file() {
             let start = self.world.ground.roads.nearest([p.x as f64, p.y as f64, p.z as f64]).map(ht2_sim::road::Spot::Road);
@@ -934,6 +938,8 @@ impl Game {
         let repair_sfx = audio::OneShotSound::load(&world.game_dir, "snd\\repair.wav").ok();
         #[cfg(windows)]
         let order_sfx = audio::OneShotSound::load(&world.game_dir, "snd\\order.wav").ok();
+        #[cfg(windows)]
+        let start_sfx = audio::OneShotSound::load(&world.game_dir, "snd\\start.wav").ok();
         let effects=match effects::Effects::load(&mut renderer,&world.game_dir){Ok(e)=>Some(e),Err(e)=>{eprintln!("effects: {e}");None}};
         let weather = fs::read_to_string(world.game_dir.join("WEATHER.INI"))
             .map(|s| ht2_formats::weather::WeatherFile::parse(&s))
@@ -942,7 +948,7 @@ impl Game {
             Ok(u) => Some(u),
             Err(e) => { eprintln!("hud_ui: {e}"); None }
         };
-        let mut game = Game { effects,cockpit,hud_ui,show_mirrors:true,#[cfg(windows)] radar_sound,#[cfg(windows)] horn_sound,#[cfg(windows)] engine_sound,#[cfg(windows)] refuel_sfx,#[cfg(windows)] repair_sfx,#[cfg(windows)] order_sfx,renderer, textures, truck_objects, truck_shadow, head_glows, brake_glows, sky_dome, trucks: HashMap::new(), traffic_objects, weather, day_hour: 10.0, headlights: false, world, movie: None, movie_mode: None, menu_mode: None, shown_menu: None, menu_buttons: Default::default(), action_index: 0, media_error: None };
+        let mut game = Game { effects,cockpit,hud_ui,show_mirrors:true,#[cfg(windows)] radar_sound,#[cfg(windows)] horn_sound,#[cfg(windows)] engine_sound,#[cfg(windows)] refuel_sfx,#[cfg(windows)] repair_sfx,#[cfg(windows)] order_sfx,#[cfg(windows)] start_sfx,renderer, textures, truck_objects, truck_shadow, head_glows, brake_glows, sky_dome, trucks: HashMap::new(), traffic_objects, weather, day_hour: 10.0, headlights: false, world, movie: None, movie_mode: None, menu_mode: None, shown_menu: None, menu_buttons: Default::default(), action_index: 0, media_error: None };
         game.update_sky(0.0);
         game.place_truck();
         game
@@ -976,9 +982,9 @@ impl Game {
         let v = &self.world.vehicle;
         let throttle = v.last.map_or(0.0, |o| o.throttle_eff);
         let event = v.last.map_or(0, |o| o.effect_event);
-        let (body, speed) = (v.model(), v.speed);
+        let (body, speed, surfaces) = (v.model(), v.speed, v.wheel_surfaces());
         if let Some(e) = &mut self.effects {
-            e.emit(body, speed, throttle, event);
+            e.emit(body, speed, throttle, event, surfaces, dt);
             e.tick(dt as f64);
         }
     }

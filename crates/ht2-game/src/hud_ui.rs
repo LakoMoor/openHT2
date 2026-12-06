@@ -61,10 +61,17 @@ impl HudUi {
                 if let Section::Files { kind: "TEXTUREFILES", entries } = s {
                     if let Some(e) = entries.iter().find(|e| e.name().eq_ignore_ascii_case("txr\\moon0.txr")) {
                         if let Ok(mut tex) = ht2_formats::txr::decode(e.data) {
-                            // Make dark background of moon0.txr transparent based on brightness.
-                            for px in tex.rgba.chunks_exact_mut(4) {
-                                let lum = px[0].max(px[1]).max(px[2]);
-                                px[3] = if lum < 24 { 0 } else { lum };
+                            // Apply a soft circular radial mask so moon0.txr has no visible square border.
+                            let (tw, th) = (tex.width as f32, tex.height as f32);
+                            for y in 0..tex.height {
+                                for x in 0..tex.width {
+                                    let u = (x as f32 + 0.5) / (tw * 0.5) - 1.0;
+                                    let v = (y as f32 + 0.5) / (th * 0.5) - 1.0;
+                                    let r = u.hypot(v);
+                                    let mask = ((0.92 - r) / 0.18).clamp(0.0, 1.0);
+                                    let i = ((y * tex.width + x) * 4) as usize;
+                                    tex.rgba[i + 3] = (mask * 255.0) as u8;
+                                }
                             }
                             let id = renderer.upload_sprite(tex.width, tex.height, &tex.rgba);
                             return Some((id, tex.width as u16, tex.height as u16));
