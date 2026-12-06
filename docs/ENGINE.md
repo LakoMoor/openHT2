@@ -3386,3 +3386,16 @@ Thiscall `(flags)`, `ret 4`. Если `[+0x598] > [+0x690]` (со знаком) 
 - случай 3 и прочие (`0x58937c`): возвращает 0.
 
 Реализовано механической транслитерацией (`ht2-sim/src/item_anim_hit.rs`) с сохранением округлений `f32`/`f64`; внешние вызовы сцены/реестра и виртуальные `+0x90`/`+0x94` вынесены в `AnimHitOwner`. Эталон: `gen_item_8090.py` (600 случаев по всем веткам, 0 пропусков), тест `native_item_anim_hit`.
+
+### Сквозная связка `0x582c30` (`moving_item_update_wired`)
+
+Функция `moving_item_update_wired(m, this, flags, dt, o: &mut dyn UpdateRuntime)` в `ht2-sim/src/moving_item.rs` запускает `0x582c30` с прямыми вызовами всех перенесённых дочерних функций вместо заглушек `UpdateOwner`:
+- `0x57c9e0` (`world_object_by_id`),
+- `0x57e2e0` (`contact_place`),
+- `0x57e540` (`contact_friction`),
+- `0x580a00` (`contact_response`),
+- `0x5808c0` (`contact_response_rough`),
+- `0x581990` (`contact_pair`, включая `0x57eae0` и `0x58cf30`),
+- `0x588090` (`moving_item_anim_hit`).
+
+В трейте `UpdateRuntime` остаются только внешние вызовы сцены/реестра, виртуальные методы объекта (`+0x1c`/`+0x90`/`+0x94`/`+0xa0`/`+0xc8`/`+0xdc`) и отчёты/логи (`0x4e2821`/`0x4e260c`). Эталон: `gen_item_update_wired.py` (300 сквозных случаев по всем 6 веткам контактов на немодифицированном `0x582c30`), тест `native_moving_item_update_wired`.

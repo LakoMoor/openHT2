@@ -320,6 +320,87 @@ pub trait UpdateOwner: ItemVirtuals {
     fn error(&mut self);
 }
 
+/// External runtime hooks for the fully wired `moving_item_update_wired` (`0x582c30`), where
+/// `0x57c9e0`, `0x57e2e0`, `0x57e540`, `0x580a00`, `0x5808c0`, `0x581990` (+ `0x57eae0`) and `0x588090`
+/// all run directly as ported Rust functions.
+pub trait UpdateRuntime: crate::item_anim_hit::AnimHitOwner {
+    fn range(&mut self, m: &Mem, vec: u32, text: u32, limit: u32);
+}
+
+struct WiredOwner<'a>(&'a mut dyn UpdateRuntime);
+impl ItemVirtuals for WiredOwner<'_> {
+    fn virt(&mut self, m: &mut Mem, this: u32, slot: u32, args: &[u32]) {
+        self.0.virt(m, this, slot, args);
+    }
+}
+impl ContactPlaceOwner for WiredOwner<'_> {
+    fn range(&mut self, m: &mut Mem, vec: u32, text: u32, limit: u32) {
+        self.0.range(m, vec, text, limit);
+    }
+}
+impl crate::contact_rough::ImpulseOwner for WiredOwner<'_> {
+    fn report(&mut self, m: &Mem, vec: u32, text: u32, limit: f32) {
+        self.0.range(m, vec, text, limit.to_bits());
+    }
+}
+impl ContactSolveLog for WiredOwner<'_> {
+    fn format(&mut self, m: &mut Mem, a2: u32, a24: u32, a28: u32) {
+        self.0.format(m, a2, a24, a28);
+    }
+    fn log(&mut self, text: u32) {
+        self.0.log(text);
+    }
+}
+impl crate::contact_rough::RoughContactLog for WiredOwner<'_> {
+    fn log(&mut self) {
+        self.0.log(0);
+    }
+}
+impl crate::contact_resolve::ResolveOwner for WiredOwner<'_> {
+    fn report(&mut self, m: &Mem, vec: u32, text: u32, limit: f32) {
+        self.0.range(m, vec, text, limit.to_bits());
+    }
+    fn log(&mut self) {
+        self.0.log(0);
+    }
+}
+impl UpdateOwner for WiredOwner<'_> {
+    fn range(&mut self, m: &mut Mem, vec: u32, text: u32, limit: u32) {
+        self.0.range(m, vec, text, limit);
+    }
+    fn world_object(&mut self, m: &mut Mem, id: u32) -> u32 {
+        crate::instruments::world_object_by_id(m, id)
+    }
+    fn room(&mut self, m: &mut Mem, a: u32, b: u32, c: u32) -> u32 {
+        self.0.room(m, a, b, c)
+    }
+    fn contact(&mut self, m: &mut Mem, which: u32, a: u32, b: u32, c: u32) {
+        match which {
+            0x57e2e0 => contact_place(m, a, b, c, self),
+            0x57e540 => crate::contact_rough::contact_friction(m, a, b, c, self),
+            0x580a00 => contact_response(m, a, b, c, self),
+            0x5808c0 => crate::contact_rough::contact_response_rough(m, a, b, c, self),
+            _ => unreachable!("unexpected contact target 0x{which:x}"),
+        }
+    }
+    fn contact_1990(&mut self, m: &mut Mem, a: u32, b: u32, c: u32, d: u32) {
+        crate::contact_pair::contact_pair(m, a, b, c, f32::from_bits(d), self);
+    }
+    fn r588090(&mut self, m: &mut Mem, this: u32) -> u32 {
+        crate::item_anim_hit::moving_item_anim_hit(m, this, self.0)
+    }
+    fn error(&mut self) {
+        self.0.log(0);
+    }
+}
+
+/// Fully wired `0x582c30(flags, dt)`: runs `moving_item_update` with all ported contact & object-hit
+/// callees (`0x57c9e0`, `0x57e2e0`, `0x57e540`, `0x580a00`, `0x5808c0`, `0x581990` / `0x57eae0`, `0x588090`).
+pub fn moving_item_update_wired(m: &mut Mem, this: u32, flags: u32, dt: f32, o: &mut dyn UpdateRuntime) {
+    let mut w = WiredOwner(o);
+    moving_item_update(m, this, flags, dt, &mut w);
+}
+
 /// `0x582c30(flags, dt)` (MovingItem virtual `+0xcc`, thiscall, `ret 8`): the per-step pose / velocity update. Saves the
 /// previous frame into the history ring, advances the pose by `dt` (`0x5abc90` look-at roll and translation from either the
 /// stored velocities or the pose delta), sweeps the new pose (`0x5820c0`), pushes the body out along the hit normal, refreshes
@@ -3095,5 +3176,128 @@ mod tests {
             n += 1;
         }
         assert_eq!(n, 800);
+    }
+
+    struct WiredTest {
+        vdc: Vec<u8>,
+        mat_get: Vec<u8>,
+        mat_wld: Vec<u8>,
+        ev: Vec<String>,
+    }
+    impl ItemVirtuals for WiredTest {
+        fn virt(&mut self, m: &mut Mem, this: u32, slot: u32, args: &[u32]) {
+            let hx = |a: u32, n: usize| m.read(a, n).iter().map(|b| format!("{b:02x}")).collect::<String>();
+            match slot {
+                0x1c => self.ev.push(format!("v1c|{this:x}|{:x}", args[0])),
+                0x90 | 0x94 => {
+                    let nm = if slot == 0x90 { "v90" } else { "v94" };
+                    let who = if this == 0x2a010000 { "a" } else { "b" };
+                    self.ev.push(format!("{nm}|{who}|{}|{:x}", hx(args[0], 12), args[1]));
+                }
+                0xa0 => self.ev.push(format!("va0|{}", hx(args[0], 0xd0))),
+                0xc8 => self.ev.push(format!("vc8|{:x}|{:x}|{:x}", args[0], args[1], args[2])),
+                0xdc => {
+                    self.ev.push("vdc".to_string());
+                    m.write(args[0], &self.vdc);
+                }
+                _ => unreachable!("unexpected slot 0x{slot:x}"),
+            }
+        }
+    }
+    impl ContactSolveLog for WiredTest {
+        fn format(&mut self, _m: &mut Mem, _a2: u32, _a24: u32, _a28: u32) {}
+        fn log(&mut self, _text: u32) {
+            self.ev.push("log".to_string());
+        }
+    }
+    impl crate::item_anim_hit::AnimHitOwner for WiredTest {
+        fn lookup_4d8a20(&mut self, _m: &mut Mem, key: u32) -> u32 {
+            self.ev.push(format!("4d8a20|{key:x}"));
+            0
+        }
+        fn find_node(&mut self, m: &mut Mem, root: u32, name: u32) -> u32 {
+            let b = if name == 0 { vec![] } else { m.read(name, 64) };
+            let end = b.iter().position(|&x| x == 0).unwrap_or(b.len());
+            let s: String = b[..end].iter().map(|x| format!("{x:02x}")).collect();
+            self.ev.push(format!("find|{root:x}|{s}"));
+            0
+        }
+        fn node_set_xform(&mut self, m: &mut Mem, node: u32, mode: u32, mat: u32) {
+            let s: String = m.read(mat, 48).iter().map(|b| format!("{b:02x}")).collect();
+            self.ev.push(format!("setx|{node:x}|{mode:x}|{s}"));
+        }
+        fn node_world_xform(&mut self, m: &mut Mem, node: u32, out: u32) {
+            self.ev.push(format!("wldx|{node:x}"));
+            m.write(out, &self.mat_wld);
+        }
+        fn node_get_xform(&mut self, m: &mut Mem, node: u32, out: u32) {
+            self.ev.push(format!("getx|{node:x}"));
+            m.write(out, &self.mat_get);
+        }
+        fn node_set_case(&mut self, _m: &mut Mem, node: u32, val: u32) {
+            self.ev.push(format!("case|{node:x}|{val:x}"));
+        }
+        fn room(&mut self, _m: &mut Mem, a: u32, _b: u32, _c: u32) -> u32 {
+            self.ev.push(format!("room|{a:x}"));
+            0
+        }
+        fn ray_cast(&mut self, _m: &mut Mem, room: u32, _p0: u32, _p1: u32, _out: u32) -> u32 {
+            self.ev.push(format!("ray|{room:x}"));
+            0
+        }
+        fn notify_586b40(&mut self, m: &mut Mem, this: u32, name: u32, _mat: u32) {
+            let b = if name == 0 { vec![] } else { m.read(name, 64) };
+            let end = b.iter().position(|&x| x == 0).unwrap_or(b.len());
+            let s: String = b[..end].iter().map(|x| format!("{x:02x}")).collect();
+            self.ev.push(format!("586b40|{this:x}|{s}"));
+        }
+        fn trigger_5c82f0(&mut self, m: &mut Mem, pos: u32, node: u32, extra: u32) {
+            let s: String = m.read(pos, 12).iter().map(|b| format!("{b:02x}")).collect();
+            self.ev.push(format!("5c82f0|{s}|{node:x}|{extra:x}"));
+        }
+    }
+    impl UpdateRuntime for WiredTest {
+        fn range(&mut self, m: &Mem, vec: u32, text: u32, limit: u32) {
+            let s: String = m.read(vec, 12).iter().map(|b| format!("{b:02x}")).collect();
+            self.ev.push(format!("rng|{s}|{text:x}|{limit:x}"));
+        }
+    }
+
+    #[test]
+    fn native_moving_item_update_wired() {
+        let (this, other) = (0x2a010000u32, 0x2a012000u32);
+        let mut n = 0;
+        for (c, line) in include_str!("../../../tools/emu/golden_item_update_wired.tsv").lines().enumerate() {
+            let v: Vec<&str> = line.split('\t').collect();
+            let flags = u32::from_str_radix(v[0], 16).unwrap();
+            let dt = f32::from_bits(u32::from_str_radix(v[1], 16).unwrap());
+            let mut m = Mem::new();
+            let id: [f32; 12] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0];
+            for (i, x) in id.iter().enumerate() { m.set_f32(0x7025f0 + 4 * i as u32, *x); }
+            for (a, vec) in [(0x702620, [0.0f32, 1.0, 0.0]), (0x702630, [0.0, 0.0, 1.0]), (0x702640, [1.0, 0.0, 0.0]), (0x702650, [0.0, 0.0, 0.0])] {
+                for (i, x) in vec.iter().enumerate() { m.set_f32(a + 4 * i as u32, *x); }
+            }
+            for it in v[2].split(',').filter(|s| !s.is_empty()) {
+                let (o, x) = it.split_once(':').unwrap();
+                m.write(u32::from_str_radix(o, 16).unwrap(), &unhex(x));
+            }
+            let cfg: Vec<&str> = v[3].split('|').collect();
+            let mut ow = WiredTest { vdc: unhex(cfg[0]), mat_get: unhex(cfg[1]), mat_wld: unhex(cfg[2]), ev: vec![] };
+            let (a0, b0) = (m.read(this, 0x1000), m.read(other, 0x1000));
+            moving_item_update_wired(&mut m, this, flags, dt, &mut ow);
+            let d = |a: &[u8], b: &[u8]| -> String {
+                (0..a.len())
+                    .step_by(4)
+                    .filter(|&i| a[i..i + 4] != b[i..i + 4])
+                    .map(|i| format!("{:x}:{}", i, b[i..i + 4].iter().map(|x| format!("{x:02x}")).collect::<String>()))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            };
+            assert_eq!(d(&a0, &m.read(this, 0x1000)), v[4], "case {c}: this");
+            assert_eq!(d(&b0, &m.read(other, 0x1000)), v[5], "case {c}: other");
+            assert_eq!(ow.ev.join(";"), v[6], "case {c}: events");
+            n += 1;
+        }
+        assert_eq!(n, 300);
     }
 }
