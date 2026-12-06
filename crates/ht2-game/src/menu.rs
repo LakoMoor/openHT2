@@ -4,12 +4,13 @@ use std::path::Path;
 
 pub const MODE_MAIN: u32 = 100;
 pub const MODE_PAUSE: u32 = 101;
+pub const MODE_ORDERS: u32 = 102;
 
 #[derive(Default)]
 pub struct Buttons {
     pub cursor: Option<(i32,i32)>,
     pub captured: Option<usize>,
-    pub bits: [u32;4],
+    pub bits: [u32;6],
     pub selected: usize,
     /// Routed actions awaiting their original menu transition implementation.
     pub action: Option<u32>,
@@ -19,6 +20,7 @@ impl Buttons {
         match mode {
             MODE_PAUSE => &[0xac, 0xa8, 0xa3, 0xa4],
             MODE_MAIN => &[0xa8, 0xac, 0xa4],
+            MODE_ORDERS => &[0x100, 0x101, 0x102, 0x103, 0x104, 0xac],
             _ if len == 3 => &[0xa8, 0xac, 0xa3],
             _ => &[0xa8, 0xa3],
         }
@@ -54,20 +56,21 @@ impl Buttons {
                 let ids = Self::ids_for(mode, count);
                 self.action = Some(ids[self.selected.min(ids.len() - 1)]);
             }
-            2 if mode == MODE_PAUSE => self.action = Some(0xac),
+            2 if mode == MODE_PAUSE || mode == MODE_ORDERS => self.action = Some(0xac),
             _ => {}
         }
     }
 }
 
 pub fn button_rects(game: &Path, mode: u32, family: u32, size: (u32,u32)) -> Result<Vec<(i32,i32,i32,i32)>,String> {
-    if mode == MODE_MAIN || mode == MODE_PAUSE {
-        let count = if mode == MODE_PAUSE { 4 } else { 3 };
+    if mode == MODE_MAIN || mode == MODE_PAUSE || mode == MODE_ORDERS {
+        let count = match mode { MODE_PAUSE => 4, MODE_ORDERS => 6, _ => 3 };
+        let half_w = if mode == MODE_ORDERS { 270 } else { 170 };
         let cx = size.0 as i32 / 2;
         let top = size.1 as i32 / 2 - (count as i32 * 44) / 2 + 20;
         return Ok((0..count).map(|i| {
             let y = top + i as i32 * 48;
-            (cx - 170, y, cx + 170, y + 34)
+            (cx - half_w, y, cx + half_w, y + 34)
         }).collect());
     }
     let t = background(game,mode,family)?;
@@ -255,7 +258,7 @@ fn to_cp1251(s: &str) -> Vec<u8> {
         .collect()
 }
 
-fn draw_overlay_menu(game: &Path, mode: u32, size: (u32, u32), input: Option<&Buttons>) -> Result<Vec<u8>, String> {
+fn draw_overlay_menu(game: &Path, mode: u32, size: (u32, u32), world: Option<&ht2_sim::world::World>, input: Option<&Buttons>) -> Result<Vec<u8>, String> {
     let (w, h) = size;
     if w == 0 || h == 0 || w > 8192 || h > 8192 {
         return Err("unsupported menu surface size".into());
@@ -269,8 +272,7 @@ fn draw_overlay_menu(game: &Path, mode: u32, size: (u32, u32), input: Option<&Bu
             let src = (sy * bg.width as usize + sx) * 4;
             let dst = (y * w as usize + x) * 4;
             rgba[dst..dst + 4].copy_from_slice(&bg.rgba[src..src + 4]);
-            if mode == MODE_PAUSE {
-                // Darken backdrop slightly for pause overlay readability
+            if mode == MODE_PAUSE || mode == MODE_ORDERS {
                 rgba[dst] = (rgba[dst] as u16 * 3 / 5) as u8;
                 rgba[dst + 1] = (rgba[dst + 1] as u16 * 3 / 5) as u8;
                 rgba[dst + 2] = (rgba[dst + 2] as u16 * 3 / 5) as u8;
@@ -279,11 +281,35 @@ fn draw_overlay_menu(game: &Path, mode: u32, size: (u32, u32), input: Option<&Bu
     }
     let data = std::fs::read(game.join("MENU.FON")).map_err(|e| e.to_string())?;
     let font = ht2_formats::font::Font::parse(&data).map_err(|e| e.to_string())?;
-    let title = if mode == MODE_PAUSE { "ПАУЗА" } else { "ГЛАВНОЕ МЕНЮ" };
-    let labels: &[&str] = if mode == MODE_PAUSE {
-        &["ПРОДОЛЖИТЬ", "НАЧАТЬ СНАЧАЛА", "ГЛАВНОЕ МЕНЮ", "ВЫХОД"]
-    } else {
-        &["НОВАЯ ИГРА", "ПРОДОЛЖИТЬ", "ВЫХОД"]
+    let title = match mode {
+        MODE_PAUSE => "ПАУЗА",
+        MODE_ORDERS => "БИРЖА ЗАКАЗОВ",
+        _ => "ГЛАВНОЕ МЕНЮ",
+    };
+    let mut labels: Vec<String> = match mode {
+        MODE_PAUSE => vec!["ПРОДОЛЖИТЬ".into(), "НАЧАТЬ СНАЧАЛА".into(), "ГЛАВНОЕ МЕНЮ".into(), "ВЫХОД".into()],
+        MODE_ORDERS => {
+            let mut v = Vec::new();
+            if let Some(world) = world {
+                for (t, nodes) in world.town_slots.iter().enumerate() {
+                    for slots in nodes {
+                        let Some(ord) = slots[0].as_ref() else { continue };
+                        let Some(to) = ord.to else { continue };
+                        let merch = &world.merchandise[ord.merchandise];
+                        if merch.flags & 4 != 0 { continue; }
+                        let from_name = world.towns.get(t).map_or("?", |x| x.id.as_str());
+                        let to_name = world.towns.get(to).map_or("?", |x| x.id.as_str());
+                        v.push(format!("{from_name} -> {to_name} : {}", merch.name));
+                        if v.len() >= 5 { break; }
+                    }
+                    if v.len() >= 5 { break; }
+                }
+            }
+            while v.len() < 5 { v.push("---".into()); }
+            v.push("НАЗАД".into());
+            v
+        }
+        _ => vec!["НОВАЯ ИГРА".into(), "ПРОДОЛЖИТЬ".into(), "ВЫХОД".into()],
     };
     let rects = button_rects(game, mode, 16, size)?;
     let selected = input.map_or(0, |b| b.selected);
@@ -298,9 +324,9 @@ fn draw_overlay_menu(game: &Path, mode: u32, size: (u32, u32), input: Option<&Bu
         }
     };
     let cx = w as i32 / 2;
+    let half_panel = if mode == MODE_ORDERS { 310 } else { 210 };
     let title_y = rects[0].1 - 54;
-    // Panel behind menu buttons
-    let (px0, py0, px1, py1) = ((cx - 210).max(0) as usize, (title_y - 20).max(0) as usize, (cx + 210).min(w as i32) as usize, (rects.last().unwrap().3 + 22).min(h as i32) as usize);
+    let (px0, py0, px1, py1) = ((cx - half_panel).max(0) as usize, (title_y - 20).max(0) as usize, (cx + half_panel).min(w as i32) as usize, (rects.last().unwrap().3 + 22).min(h as i32) as usize);
     for y in py0..py1 {
         for x in px0..px1 {
             let d = (y * w as usize + x) * 4;
@@ -315,7 +341,8 @@ fn draw_overlay_menu(game: &Path, mode: u32, size: (u32, u32), input: Option<&Bu
         }
     }
     draw_text(&mut rgba, title, cx, title_y, [255, 215, 80, 255]);
-    for (i, (&label, &(x0, y0, x1, y1))) in labels.iter().zip(&rects).enumerate() {
+    labels.truncate(rects.len());
+    for (i, (label, &(x0, y0, x1, y1))) in labels.iter().zip(&rects).enumerate() {
         let active = i == selected;
         for y in (y0.max(0) as usize)..(y1.min(h as i32) as usize) {
             for x in (x0.max(0) as usize)..(x1.min(w as i32) as usize) {
@@ -335,8 +362,8 @@ fn draw_overlay_menu(game: &Path, mode: u32, size: (u32, u32), input: Option<&Bu
 
 pub fn screen_input(game: &Path, mode: u32, family: u32, size: (u32, u32),
     world: Option<&ht2_sim::world::World>, input: Option<&Buttons>) -> Result<Vec<u8>, String> {
-    if mode == MODE_MAIN || mode == MODE_PAUSE {
-        return draw_overlay_menu(game, mode, size, input);
+    if mode == MODE_MAIN || mode == MODE_PAUSE || mode == MODE_ORDERS {
+        return draw_overlay_menu(game, mode, size, world, input);
     }
     let t = background(game, mode, family)?;
     let (w, h) = size;

@@ -199,6 +199,18 @@ impl Vehicle {
         self.sim.as_ref().and_then(SimCar::hud_info)
     }
 
+    pub fn available_orders(&self) -> Vec<crate::simcar::OrderOffer> {
+        self.sim.as_ref().map_or_else(Vec::new, SimCar::available_orders)
+    }
+
+    pub fn accept_order(&mut self, town: usize, node: usize) -> bool {
+        self.sim.as_mut().is_some_and(|s| s.accept_order(town, node))
+    }
+
+    pub fn deliver_orders(&mut self) -> usize {
+        self.sim.as_mut().map_or(0, SimCar::deliver_orders)
+    }
+
     /// Copy the state of the ported vehicle into the fields the rest of the game reads.
     fn sync(&mut self) {
         let Some(s) = &self.sim else { return };

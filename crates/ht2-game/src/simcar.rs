@@ -223,6 +223,36 @@ mod mode_integration_tests {
         assert!(!info.wanted);
         assert!(info.radar_lamp > 0);
     }
+
+    #[test]
+    #[ignore = "requires HT2_GAME installed game data"]
+    fn player_can_accept_and_deliver_real_order_on_env() {
+        let game = std::path::PathBuf::from(std::env::var("HT2_GAME").expect("HT2_GAME"));
+        let world = crate::load_world(&game, "ENV", None).unwrap();
+        let net = &world.ground.roads;
+        let params = &world.truck.params;
+        let data = std::fs::read(game.join("vehicle.tech")).unwrap();
+        let start = world.spawn.0 + Vec3::Z * world.spawn.2;
+        let mut car = SimCar::new(&data, params.record, &params.wheel_nodes, &params.add_nodes, &world.ground, start, world.spawn.1).unwrap();
+        let place = net.nearest([start.x as f64, start.y as f64, start.z as f64]).unwrap();
+        let ai_world = ht2_sim::world::World::new_game(&game, &game.join("ENV"), net.clone(), 1.0, Some(ht2_sim::road::Spot::Road(place)));
+        car.set_ai_world(ai_world, 1, &[]);
+        for _ in 0..30 {
+            car.step(&world.ground, 1.0 / 60.0, 0.0, 0.0, 0);
+            if !car.available_orders().is_empty() {
+                break;
+            }
+        }
+        let offers = car.available_orders();
+        assert!(!offers.is_empty(), "expected available orders in ENV new game");
+        let money0 = car.hud_info().unwrap().money;
+        assert!(car.accept_order(offers[0].town, offers[0].node), "accept_order should load cargo");
+        assert_eq!(car.hud_info().unwrap().loads, 1);
+        let delivered = car.deliver_orders();
+        assert_eq!(delivered, 1);
+        assert_eq!(car.hud_info().unwrap().loads, 0);
+        assert!(car.hud_info().unwrap().money > money0, "delivering order should pay money");
+    }
 }
 
 use crate::ground::Ground;
@@ -305,6 +335,17 @@ pub struct SimCar {
     last_pos: Vec3,
 }
 
+
+/// One available store order from `ht2_sim::world::World` for the player.
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+pub struct OrderOffer {
+    pub town: usize,
+    pub node: usize,
+    pub from_name: String,
+    pub to_name: String,
+    pub cargo_name: String,
+}
 
 /// Live player economy and police status snapshot from `ht2_sim::world::World`.
 #[derive(Clone, Copy, Default)]
@@ -526,6 +567,56 @@ impl SimCar {
             radar_lamp: self.radar_lamp,
             contacts: self.vehicle_contacts,
         })
+    }
+
+    pub fn available_orders(&self) -> Vec<OrderOffer> {
+        let Some(w) = self.ai_world.as_ref() else { return Vec::new() };
+        let Some(human) = w.players.iter().position(|p| p.kind == 1) else { return Vec::new() };
+        let truck = w.players[human].vehicle.is_some_and(|v| matches!(w.vehicles[v].kind, 2 | 3));
+        let slot_idx = if truck { 0 } else { 1 };
+        let mut out = Vec::new();
+        for (t, nodes) in w.town_slots.iter().enumerate() {
+            for (r, slots) in nodes.iter().enumerate() {
+                let Some(ord) = slots[slot_idx].as_ref() else { continue };
+                let Some(to) = ord.to else { continue };
+                let merch = &w.merchandise[ord.merchandise];
+                if merch.flags & 4 != 0 {
+                    continue; // skip liquid orders for non-tank trucks
+                }
+                let from_name = w.towns.get(t).map_or_else(|| format!("T{t}"), |x| x.id.clone());
+                let to_name = w.towns.get(to).map_or_else(|| format!("T{to}"), |x| x.id.clone());
+                out.push(OrderOffer { town: t, node: r, from_name, to_name, cargo_name: merch.name.clone() });
+                if out.len() >= 5 {
+                    return out;
+                }
+            }
+        }
+        out
+    }
+
+    pub fn accept_order(&mut self, town: usize, node: usize) -> bool {
+        let Some(w) = self.ai_world.as_mut() else { return false };
+        let Some(human) = w.players.iter().position(|p| p.kind == 1) else { return false };
+        w.load_order_at(human, town, node, 1e6, self.time).0 == 0
+    }
+
+    pub fn deliver_orders(&mut self) -> usize {
+        let Some(w) = self.ai_world.as_mut() else { return 0 };
+        let Some(human) = w.players.iter().position(|p| p.kind == 1) else { return 0 };
+        let targets: Vec<usize> = w.players[human].loads.iter().map(|l| l.to).collect();
+        let mut delivered = 0usize;
+        for dest in targets {
+            let unload_r = w.towns.get(dest).and_then(|t| t.nodes.iter().position(|(_, a)| a & 1 != 0));
+            if let Some(r) = unload_r {
+                let before = w.players[human].loads.len();
+                w.load_order_at(human, dest, r, -1.0, self.time);
+                delivered += before.saturating_sub(w.players[human].loads.len());
+            }
+        }
+        if delivered > 0 {
+            w.update_rating();
+        }
+        delivered
     }
 
     /// Resolve vehicle-to-vehicle overlaps between active bodies (player and traffic) using the

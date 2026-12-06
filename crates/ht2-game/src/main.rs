@@ -374,7 +374,7 @@ fn hud(v: &Vehicle, size: (u32, u32), cab: bool) -> Vec<ht2_render::hud::Rect> {
             text(&mut out, line, ex + 10.0 * k, ey + 10.0 * k + i as f32 * 16.0 * k, 1.5 * k, *col);
         }
     }
-    let keys = format!("W/S GAS/BRAKE  A/D STEER  C {}  R RESTART  ESC MENU", if cab { "CHASE VIEW" } else { "CAB VIEW" });
+    let keys = format!("W/S GAS/BRAKE  A/D STEER  C {}  F2 ORDERS  F3 DELIVER  ESC MENU", if cab { "CHASE" } else { "CAB" });
     out.push(Rect { x: 8.0 * k, y: 8.0 * k, w: text_width(&keys, k) + 12.0 * k, h: 7.0 * k + 12.0 * k, color: [0.0, 0.0, 0.0, 0.45] });
     text(&mut out, &keys, 14.0 * k, 14.0 * k, k, white);
     out
@@ -488,6 +488,14 @@ fn run() -> Result<(), String> {
             game.day_hour = start_hour;
             game.update_sky(0.0);
             if let Some(mode) = menu_shot {
+                if mode == menu::MODE_ORDERS {
+                    for _ in 0..30 {
+                        if !game.world.vehicle.available_orders().is_empty() {
+                            break;
+                        }
+                        game.world.vehicle.step(Input::default(), &game.world.ground, 1.0 / 60.0);
+                    }
+                }
                 let rgba = menu::screen_input(&game.world.game_dir, mode, 16, size, game.world.vehicle.rating_world(), Some(&game.menu_buttons))?;
                 game.renderer.set_movie_frame(size, &rgba)?;
                 let out = game.renderer.screenshot(size, Mat4::IDENTITY);
@@ -890,6 +898,17 @@ impl ApplicationHandler for App {
                                     g.game.menu_buttons=Default::default();
                                     self.keys.clear();
                                 }
+                                0x100..=0x104 => {
+                                    let idx = (action - 0x100) as usize;
+                                    if let Some(off) = g.game.world.vehicle.available_orders().get(idx) {
+                                        g.game.world.vehicle.accept_order(off.town, off.node);
+                                    }
+                                    g.game.menu_mode = None;
+                                    g.game.shown_menu = None;
+                                    g.game.renderer.clear_movie();
+                                    g.game.menu_buttons = Default::default();
+                                    self.keys.clear();
+                                }
                                 0xa4 => el.exit(),
                                 _ => {
                                     g.game.menu_buttons.action=Some(action);
@@ -931,7 +950,18 @@ impl ApplicationHandler for App {
                                             g.game.shown_menu = None;
                                             g.game.menu_buttons = Default::default();
                                         }
-                                        0xa4 => el.exit(),
+                                        0x100..=0x104 => {
+                                    let idx = (action - 0x100) as usize;
+                                    if let Some(off) = g.game.world.vehicle.available_orders().get(idx) {
+                                        g.game.world.vehicle.accept_order(off.town, off.node);
+                                    }
+                                    g.game.menu_mode = None;
+                                    g.game.shown_menu = None;
+                                    g.game.renderer.clear_movie();
+                                    g.game.menu_buttons = Default::default();
+                                    self.keys.clear();
+                                }
+                                0xa4 => el.exit(),
                                         _ => g.game.menu_buttons.action = Some(action),
                                     }
                                 }
@@ -958,6 +988,22 @@ impl ApplicationHandler for App {
                                 g.game.shown_menu = None;
                                 g.game.menu_buttons = Default::default();
                                 self.keys.clear();
+                            }
+                        }
+                        if code == KeyCode::F2 {
+                            if let Some(g) = self.gfx.as_mut() {
+                                g.game.menu_mode = Some(menu::MODE_ORDERS);
+                                g.game.shown_menu = None;
+                                g.game.menu_buttons = Default::default();
+                                self.keys.clear();
+                            }
+                        }
+                        if code == KeyCode::F3 {
+                            if let Some(g) = self.gfx.as_mut() {
+                                let n = g.game.world.vehicle.deliver_orders();
+                                if n > 0 {
+                                    println!("delivered {n} order(s)");
+                                }
                             }
                         }
                         if code == KeyCode::KeyC {
