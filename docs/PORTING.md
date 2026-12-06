@@ -154,3 +154,9 @@ Viewport/проекция 0x5adea0 совпали побитово на 240 па
 - Добавлена интерактивная биржа заказов (`F2` → `MODE_ORDERS` поверх `m\back_main.txr` + `MENU.FON`) и сдача груза (`F3` → `deliver_orders`), проверено сквозным тестом `player_can_accept_and_deliver_real_order_on_env` на реальной `ENV`.
 - Подключены оригинальные звуки из `COMMON/common1.res`: клаксон (`snd\horn.wav`, клавиша `H`) и двигатель (`snd\idle.wav` / `snd\full.wav` с масштабированием по оборотам) через WinMM в `ht2-game/src/audio.rs`.
 - Реализована полноценная CFBF/OLE2-запись `.pl1` (`CompoundFile::encode`, `PlayerProfile::encode`) с балансировкой дерева директорий, MiniFAT/MiniStream и обычным FAT; проверено round-trip тестом на реальном `ВОДИТЕЛЬ.pl1`.
+
+Выполнен четвёртый спринт интеграции:
+- В `ht2-render` (`SHADER`, `EnvParams`) и `ht2-game` добавлены атмосферный туман из `WEATHER.INI`, суточное освещение мира (день/закат/ночь) и световой конус фар грузовика (клавиша `L`, авто-включение ночью, флаг `--headlights`).
+- Добавлена векторная мини-карта / навигатор (`M`, `ht2-game/src/minimap.rs`) в режиме heading-up поверх реальной дорожной сети `RoadNet` с маркерами трафика, полиции и точки назначения активного заказа.
+- Подключены заправка (`F4` → `SimCar::refuel`), ремонт (`F6` → `SimCar::repair`) со списанием наличных и оригинальные звуковые эффекты `snd\refuel.wav`, `snd\repair.wav`, `snd\order.wav` из `COMMON/common1.res`; проверено интеграционным тестом `player_can_refuel_and_repair_on_env` на `ENV`.
+- Подключены сохранение (`F5`) и загрузка (`F9`) игры (и пункты «СОХРАНИТЬ (F5)» / «ЗАГРУЗИТЬ (F9)» в меню паузы) через поток `openht2_state` (`GameSnapshot`) внутри валидного CFBF `.pl1` контейнера (`openht2_quicksave.pl1`).
