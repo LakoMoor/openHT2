@@ -1,4 +1,4 @@
-use ht2_formats::{b3d, res, tech, txr, way};
+use ht2_formats::{b3d, res, save, tech, txr, way};
 use std::{env, fs, process::ExitCode};
 
 fn main() -> ExitCode {
@@ -17,6 +17,7 @@ fn main() -> ExitCode {
         "way-rooms" => way_rooms(&data),
         "b3d-ls" => b3d_ls(&data),
         "tech-ls" => tech_ls(&data),
+        "save-ls" => save_ls(&data),
         "sdte-cat" => ht2_formats::sdte::decrypt(&data).map_err(|e| e.to_string()).map(|b| println!("{}", ht2_formats::sdte::cp1251_to_string(&b))),
         "b3d-batches" => b3d_batches(&data),
         "txr-png" => match args.get(2) {
@@ -31,6 +32,21 @@ fn main() -> ExitCode {
 fn fail(msg: String) -> ExitCode {
     eprintln!("error: {msg}");
     ExitCode::FAILURE
+}
+
+fn save_ls(data: &[u8]) -> Result<(), String> {
+    let prof = save::PlayerProfile::parse(data).map_err(|e| e.to_string())?;
+    println!(
+        "CFBF sector={}B mini={}B version={:?} settings={:?}",
+        prof.container.sector_size, prof.container.mini_sector_size, prof.version, prof.settings
+    );
+    for (k, v) in &prof.devices {
+        println!("  device {k}: {v}");
+    }
+    for e in &prof.container.entries {
+        println!("  [{:>2}] {:<7} {:>7} B  {}", e.index, format!("{:?}", e.kind), e.data.len(), e.name);
+    }
+    Ok(())
 }
 
 fn res_ls(data: &[u8]) -> Result<(), String> {

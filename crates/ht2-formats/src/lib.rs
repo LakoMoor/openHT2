@@ -7,6 +7,7 @@ pub mod avi;
 pub mod font;
 pub mod msk;
 pub mod res;
+pub mod save;
 pub mod sdte;
 pub mod sexpr;
 pub mod tech;
