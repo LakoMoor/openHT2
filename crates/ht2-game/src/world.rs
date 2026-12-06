@@ -15,10 +15,9 @@
 //! - links (type 18, `0x5f9b00`): the linked group in the space of the link; the room queries take
 //!   the hit back to world space (`0x4e5698`).
 //!
-//! - spheres (type 14, `shape::VOL_SPHERE`) and walls (type 20, `shape::VOL_WALL`): wired to the
-//!   ported volume test (`ht2_sim::shape::fn_005f6820`).
+//! - spheres (type 14/15), cylinders (type 16/17), and walls (type 20): wired to the ported
+//!   volume test (`ht2_sim::shape::fn_005f6820`, all 8 volume kinds 0..=7, point and sphere sweeps).
 //!
-//! Not ported yet: the volumes of types 15..17 and non-sphere swept queries; they report nothing.
 //! Spaces inside spaces are taken as absolute.
 
 use ht2_formats::b3d::{self, Data, Node};
@@ -189,12 +188,20 @@ impl Scene {
                         b.image.push((vol, vec![shape::VOL_WALL, points.len() as u32, pts]));
                         Op::Volume { vol, surface }
                     }
-                    (Data::CollisionVolume { volume_kind: 1, geometry, surface, params, .. }, _) if geometry.len() >= 4 => {
+                    (Data::CollisionVolume { volume_kind: kind @ (1 | 2), geometry, surface, params, .. }, _) if geometry.len() >= 4 => {
                         let surface = b.surface(*surface, params);
                         let data = b.alloc(16);
                         b.image.push((data, geometry[..4].iter().map(|v| v.to_bits()).collect()));
                         let vol = b.alloc(12);
-                        b.image.push((vol, vec![shape::VOL_SPHERE, 0, data]));
+                        b.image.push((vol, vec![*kind, 0, data]));
+                        Op::Volume { vol, surface }
+                    }
+                    (Data::CollisionVolume { volume_kind: kind @ (3 | 4), geometry, surface, params, .. }, _) if geometry.len() >= 8 => {
+                        let surface = b.surface(*surface, params);
+                        let data = b.alloc(32);
+                        b.image.push((data, geometry[..8].iter().map(|v| v.to_bits()).collect()));
+                        let vol = b.alloc(12);
+                        b.image.push((vol, vec![*kind, 0, data]));
                         Op::Volume { vol, surface }
                     }
                     (Data::Split { plane }, _) => Op::Split { vol: b.plane_vol(shape::VOL_PLANE, *plane) },

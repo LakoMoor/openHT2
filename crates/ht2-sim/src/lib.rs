@@ -29,6 +29,7 @@ pub mod mem;
 pub mod rigid;
 pub mod road;
 pub mod shape;
+pub mod shape_vols;
 pub mod step;
 pub mod objects;
 pub mod orders;

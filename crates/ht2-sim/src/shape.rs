@@ -35,6 +35,9 @@ fn set3(m: &mut Mem, a: u32, v: [f32; 3]) {
 
 pub const VOL_ALL: u32 = 0;
 pub const VOL_SPHERE: u32 = 1;
+pub const VOL_SPHERE_IN: u32 = 2;
+pub const VOL_CYL: u32 = 3;
+pub const VOL_CYL_IN: u32 = 4;
 pub const VOL_PLANE: u32 = 5;
 pub const VOL_POLYS: u32 = 6;
 pub const VOL_WALL: u32 = 7;
@@ -455,6 +458,7 @@ pub fn fn_005f6820(m: &mut Mem, vol: u32, mode: u32, start: u32, end: u32, rad: 
             0
         }
         VOL_SPHERE => fn_005f6a2c(m, vol, mode, start, end, rad),
+        VOL_SPHERE_IN | VOL_CYL | VOL_CYL_IN => crate::shape_vols::test_vol234(m, vol, mode, start, end, rad),
         _ => 0,
     }
 }
