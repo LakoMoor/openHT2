@@ -19,6 +19,7 @@ mod particle_runtime;
 #[allow(dead_code)]
 mod particles;
 mod effects;
+mod minimap;
 
 use glam::{Mat4, Vec3};
 use ground::Ground;
@@ -329,7 +330,7 @@ fn load_world(dir: &Path, map: &str, truck: Option<&str>) -> Result<World, Strin
 
 /// The 2D layer (stand-in for the original's interface): the instruments at the bottom right
 /// and the keys at the top left.
-fn hud(v: &Vehicle, size: (u32, u32), cab: bool) -> Vec<ht2_render::hud::Rect> {
+fn hud(v: &Vehicle, roads: &ht2_sim::road::RoadNet, size: (u32, u32), cab: bool, show_minimap: bool) -> Vec<ht2_render::hud::Rect> {
     use ht2_render::hud::{text, text_width, Rect};
     let mut out = Vec::new();
     let (w, h) = (size.0 as f32, size.1 as f32);
@@ -374,9 +375,28 @@ fn hud(v: &Vehicle, size: (u32, u32), cab: bool) -> Vec<ht2_render::hud::Rect> {
             text(&mut out, line, ex + 10.0 * k, ey + 10.0 * k + i as f32 * 16.0 * k, 1.5 * k, *col);
         }
     }
-    let keys = format!("W/S GAS/BRAKE  A/D STEER  C {}  F2 ORDERS  F3 DELIVER  ESC MENU", if cab { "CHASE" } else { "CAB" });
+    let keys = format!("W/S GAS A/D STEER C {} L LIGHTS M MAP F2 ORDERS F3 DELIV ESC MENU", if cab { "CHASE" } else { "CAB" });
     out.push(Rect { x: 8.0 * k, y: 8.0 * k, w: text_width(&keys, k) + 12.0 * k, h: 7.0 * k + 12.0 * k, color: [0.0, 0.0, 0.0, 0.45] });
     text(&mut out, &keys, 14.0 * k, 14.0 * k, k, white);
+    if show_minimap {
+        let traffic: Vec<(Vec3, bool)> = v
+            .traffic()
+            .into_iter()
+            .filter(|p| !p.hidden)
+            .map(|p| {
+                let is_police = p.model.as_deref().is_some_and(|m| m.to_ascii_lowercase().contains("police"));
+                (p.body.w_axis.truncate(), is_police)
+            })
+            .collect();
+        let dest_xy = v.rating_world().and_then(|w| {
+            let human = w.players.iter().find(|p| p.kind == 1)?;
+            let dest_town = human.loads.first()?.to;
+            let node_name = &w.towns.get(dest_town)?.nodes.first()?.0;
+            let n = roads.nodes.iter().find(|n| n.name == *node_name)?;
+            Some([n.pos[0] as f32, n.pos[1] as f32])
+        });
+        minimap::draw(&mut out, size, roads, v.pos, v.forward(), &traffic, dest_xy);
+    }
     out
 }
 
@@ -558,7 +578,7 @@ fn run() -> Result<(), String> {
                         game.place_cockpit(cockpit_visible);
                         game.place_effects(vp);
                         game.update_sky(0.0);
-                        game.renderer.set_hud(if cockpit_visible && game.cockpit.is_some() { Vec::new() } else { hud(&game.world.vehicle, size, cab) });
+                        game.renderer.set_hud(if cockpit_visible && game.cockpit.is_some() { Vec::new() } else { hud(&game.world.vehicle, &game.world.ground.roads, size, cab, true) });
                         let rgba = game.renderer.screenshot(size, vp);
                         save_png(&dir.join(format!("frame_{frame_idx:04}.png")), size, &rgba)?;
                         frame_idx += 1;
@@ -596,7 +616,7 @@ fn run() -> Result<(), String> {
             game.update_sky(0.0);
             println!("live particles: {}", game.effects.as_ref().map_or(0, |e| e.live()));
             if let Some(e) = &game.effects { e.dump(); }
-            game.renderer.set_hud(if cockpit_visible && game.cockpit.is_some() {Vec::new()}else{hud(&game.world.vehicle, size, cab)});
+            game.renderer.set_hud(if cockpit_visible && game.cockpit.is_some() {Vec::new()}else{hud(&game.world.vehicle, &game.world.ground.roads, size, cab, true)});
             let rgba = game.renderer.screenshot(size, vp);
             save_png(&path, size, &rgba)?;
             println!("wrote {}", path.display());
@@ -604,7 +624,7 @@ fn run() -> Result<(), String> {
         }
         None => {
             let event_loop = EventLoop::new().map_err(|e| e.to_string())?;
-            let mut app = App { instance, world: Some(world), gfx: None, keys: HashSet::new(), last: Instant::now(), acc: 0.0, cab: false };
+            let mut app = App { instance, world: Some(world), gfx: None, keys: HashSet::new(), last: Instant::now(), acc: 0.0, cab: false, show_minimap: true };
             event_loop.run_app(&mut app).map_err(|e| e.to_string())
         }
     }
@@ -890,6 +910,8 @@ struct App {
     acc: f32,
     /// C switches between the chase and the cab view.
     cab: bool,
+    /// M toggles the RoadNet minimap overlay.
+    show_minimap: bool,
 }
 
 impl App {
@@ -1070,6 +1092,9 @@ impl ApplicationHandler for App {
                         if code == KeyCode::KeyC {
                             self.cab = !self.cab;
                         }
+                        if code == KeyCode::KeyM {
+                            self.show_minimap = !self.show_minimap;
+                        }
                         if code == KeyCode::KeyL {
                             if let Some(g) = self.gfx.as_mut() {
                                 g.game.headlights = !g.game.headlights;
@@ -1135,7 +1160,7 @@ impl ApplicationHandler for App {
                         let size = (g.config.width, g.config.height);
                         let vp = if self.cab { cab_view_proj(&g.game.world.vehicle, g.game.world.truck.cab_eye,g.game.world.truck.cab_tilt, size) } else { chase_from_ground(g.game.world.vehicle.pos, g.game.world.vehicle.forward(), &g.game.world.ground, size) };
                         g.game.place_effects(vp.combined());
-                        g.game.renderer.set_hud(if self.cab && g.game.cockpit.is_some(){Vec::new()}else{hud(&g.game.world.vehicle, size, self.cab)});
+                        g.game.renderer.set_hud(if self.cab && g.game.cockpit.is_some(){Vec::new()}else{hud(&g.game.world.vehicle, &g.game.world.ground.roads, size, self.cab, self.show_minimap)});
                         g.game.renderer.draw_original_view(&view,size,&vp.view,&vp.projection,vp.viewport).expect("camera viewport must fit the surface");
                         let v = &g.game.world.vehicle;
                         let gear = match v.gear { 0 => "R".to_string(), 1 => "N".to_string(), g => (g - 1).to_string() };
