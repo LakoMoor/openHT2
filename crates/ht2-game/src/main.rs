@@ -326,9 +326,6 @@ fn load_world(dir: &Path, map: &str, truck: Option<&str>) -> Result<World, Strin
     Ok(World { game_dir: dir.to_path_buf(), ground, vehicle, world_scenes, models, truck: truck_model, spawn: (pos, heading, ride) })
 }
 
-fn chase_view_proj(v: &Vehicle, size: (u32,u32)) -> camera::Frame {
-    chase_from(v.pos, v.forward(), size)
-}
 
 /// The 2D layer (stand-in for the original's interface): the instruments at the bottom right
 /// and the keys at the top left.
@@ -380,12 +377,30 @@ fn cab_view_proj(v: &Vehicle, eye: Vec3, tilt:f32, size: (u32,u32)) -> camera::F
     camera::from_transform(cab_world_transform(v,eye,tilt),size,[1.6,1.2])
 }
 
-/// Stand-in chase pose; original distance, interpolation and collision are pending.
-fn chase_from(pos: Vec3, fwd: Vec3, size: (u32,u32)) -> camera::Frame {
+/// Chase camera pose with ground/geometry pull-in so the eye stays clear of walls and terrain.
+fn chase_from(pos: Vec3, fwd: Vec3, size: (u32, u32)) -> camera::Frame {
     let fwd = fwd.with_z(0.0).normalize_or(Vec3::Y);
     let eye = pos - fwd * 16.0 + Vec3::Z * 6.5;
     let target = pos + fwd * 10.0 + Vec3::Z * 1.5;
-    camera::from_pose(eye,target,Vec3::Z,size)
+    camera::from_pose(eye, target, Vec3::Z, size)
+}
+
+fn chase_from_ground(pos: Vec3, fwd: Vec3, ground: &Ground, size: (u32, u32)) -> camera::Frame {
+    let fwd = fwd.with_z(0.0).normalize_or(Vec3::Y);
+    let anchor = pos + Vec3::Z * 2.5;
+    let mut eye = pos - fwd * 16.0 + Vec3::Z * 6.5;
+    if let Some((hit, _)) = ground.segment_hit(anchor, eye) {
+        let dir = (eye - anchor).normalize_or(-fwd);
+        let dist = ((hit - anchor).length() - 0.6).max(3.5);
+        eye = anchor + dir * dist;
+    }
+    if let Some(gz) = ground.height_at(eye.x, eye.y, eye.z + 5.0, 0.0) {
+        if eye.z < gz + 1.2 {
+            eye.z = gz + 1.2;
+        }
+    }
+    let target = pos + fwd * 10.0 + Vec3::Z * 1.5;
+    camera::from_pose(eye, target, Vec3::Z, size)
 }
 
 /// Looking straight down at the vehicle from `height` metres.
@@ -419,6 +434,7 @@ fn run() -> Result<(), String> {
     let mut dir = None;
     let (mut map, mut truck, mut shot, mut seconds, mut overview) = ("ENV".to_string(), None, None, 10.0f32, false);
     let mut cab = false;
+    let mut menu_shot: Option<u32> = None;
     while let Some(a) = args.next() {
         let mut val = || args.next().ok_or(USAGE.to_string());
         match a.as_str() {
@@ -428,6 +444,7 @@ fn run() -> Result<(), String> {
             "--seconds" => seconds = val()?.parse().map_err(|_| USAGE)?,
             "--overview" => overview = true,
             "--cab" => cab = true,
+            "--menu" => menu_shot = Some(val()?.parse().map_err(|_| USAGE)?),
             _ => dir = Some(PathBuf::from(a)),
         }
     }
@@ -441,6 +458,14 @@ fn run() -> Result<(), String> {
             let size = (1024, 768);
             let (_, device, queue) = pollster::block_on(request_device(&instance, None))?;
             let mut game = Game::new(Renderer::new(device, queue, wgpu::TextureFormat::Rgba8Unorm), world);
+            if let Some(mode) = menu_shot {
+                let rgba = menu::screen_input(&game.world.game_dir, mode, 16, size, game.world.vehicle.rating_world(), Some(&game.menu_buttons))?;
+                game.renderer.set_movie_frame(size, &rgba)?;
+                let out = game.renderer.screenshot(size, Mat4::IDENTITY);
+                save_png(&path, size, &out)?;
+                println!("wrote menu {mode} to {}", path.display());
+                return Ok(());
+            }
             // The demo is driven by the ported computer driver (HT2_WEAVE=1: full throttle with a
             // gentle weave instead).
             let weave = std::env::var_os("HT2_WEAVE").is_some();
@@ -488,7 +513,7 @@ fn run() -> Result<(), String> {
                             Some(p) => chase_from(p.body.w_axis.truncate(), p.body.y_axis.truncate(), size).combined(),
                             None if overview => overview_view_proj(v, aspect, 1500.0),
                             None if cab => cab_view_proj(v, game.world.truck.cab_eye, game.world.truck.cab_tilt, size).combined(),
-                            None => chase_view_proj(v, size).combined(),
+                            None => chase_from_ground(v.pos, v.forward(), &game.world.ground, size).combined(),
                         };
                         game.place_cockpit(cockpit_visible);
                         game.place_effects(vp);
@@ -523,7 +548,7 @@ fn run() -> Result<(), String> {
                 Some(p) => chase_from(p.body.w_axis.truncate(), p.body.y_axis.truncate(), size).combined(),
                 None if overview => overview_view_proj(v, aspect, 1500.0),
                 None if cab => cab_view_proj(v, game.world.truck.cab_eye,game.world.truck.cab_tilt, size).combined(),
-                None => chase_view_proj(v, size).combined(),
+                None => chase_from_ground(v.pos, v.forward(), &game.world.ground, size).combined(),
             };
             game.place_cockpit(cockpit_visible);
             game.place_effects(vp);
@@ -582,6 +607,24 @@ fn place_parts(renderer: &mut Renderer, ids: &[ObjectId], t: &Truck, p: &simcar:
 }
 
 impl Game {
+    fn restart_game(&mut self) {
+        self.menu_mode = None;
+        self.shown_menu = None;
+        self.movie = None;
+        self.movie_mode = None;
+        self.media_error = None;
+        self.action_index = 0;
+        self.menu_buttons = Default::default();
+        self.renderer.clear_movie();
+        let (p, h, _) = self.world.spawn;
+        self.world.vehicle = self.world.vehicle.respawned(p, h, &self.world.ground);
+        let map_dir = self.world.game_dir.join("ENV");
+        if map_dir.join("GAME.CNF").is_file() {
+            let start = self.world.ground.roads.nearest([p.x as f64, p.y as f64, p.z as f64]).map(ht2_sim::road::Spot::Road);
+            let ai_world = ht2_sim::world::World::new_game(&self.world.game_dir, &map_dir, self.world.ground.roads.clone(), 1.0, start);
+            self.world.vehicle.set_ai_world(ai_world, 12, &self.world.models.all_nodes());
+        }
+    }
     fn finish_movie(&mut self) {
         let mode = self.movie_mode.take();
         self.movie = None; // stops audio and joins decoder workers before clearing video
@@ -792,8 +835,14 @@ impl ApplicationHandler for App {
                                 // 0x51fd70: continue closes the end screen and resumes
                                 // the existing world; it does not create a new game.
                                 g.game.menu_mode=None;
+                                g.game.shown_menu=None;
                                 g.game.renderer.clear_movie();
                                 g.game.menu_buttons=Default::default();
+                                self.keys.clear();
+                            } else if action==0xa8 {
+                                // 0x51fd70: restart resets the session state and respawns
+                                // the player vehicle in a fresh AI world.
+                                g.game.restart_game();
                                 self.keys.clear();
                             } else {
                                 g.game.menu_buttons.action=Some(action);
@@ -871,7 +920,7 @@ impl ApplicationHandler for App {
                     Ok(frame) => {
                         let view = frame.texture.create_view(&Default::default());
                         let size = (g.config.width, g.config.height);
-                        let vp = if self.cab { cab_view_proj(&g.game.world.vehicle, g.game.world.truck.cab_eye,g.game.world.truck.cab_tilt, size) } else { chase_view_proj(&g.game.world.vehicle, size) };
+                        let vp = if self.cab { cab_view_proj(&g.game.world.vehicle, g.game.world.truck.cab_eye,g.game.world.truck.cab_tilt, size) } else { chase_from_ground(g.game.world.vehicle.pos, g.game.world.vehicle.forward(), &g.game.world.ground, size) };
                         g.game.place_effects(vp.combined());
                         g.game.renderer.set_hud(if self.cab && g.game.cockpit.is_some(){Vec::new()}else{hud(&g.game.world.vehicle, size, self.cab)});
                         g.game.renderer.draw_original_view(&view,size,&vp.view,&vp.projection,vp.viewport).expect("camera viewport must fit the surface");
