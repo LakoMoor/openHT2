@@ -358,7 +358,11 @@ fn hud(v: &Vehicle, roads: &ht2_sim::road::RoadNet, size: (u32, u32), cab: bool,
         let ew = 188.0 * k;
         let eh = 40.0 * k;
         let (ex, ey) = (10.0 * k, h - eh - 10.0 * k);
-        out.push(Rect { x: ex, y: ey, w: ew, h: eh, color: [0.0, 0.0, 0.0, 0.42] });
+        // Beveled metallic steel frame matching original esc16.RES mirrors and pager.
+        out.push(Rect { x: ex - 2.0, y: ey - 2.0, w: ew + 4.0, h: eh + 4.0, color: [0.10, 0.12, 0.15, 0.92] });
+        out.push(Rect { x: ex - 1.0, y: ey - 1.0, w: ew + 2.0, h: 1.5, color: [0.68, 0.72, 0.78, 0.85] });
+        out.push(Rect { x: ex - 1.0, y: ey - 1.0, w: 1.5, h: eh + 2.0, color: [0.58, 0.62, 0.68, 0.85] });
+        out.push(Rect { x: ex, y: ey, w: ew, h: eh, color: [0.06, 0.08, 0.11, 0.72] });
         for (i, (line, col)) in econ.iter().enumerate() {
             text(&mut out, line, ex + 8.0 * k, ey + 8.0 * k + i as f32 * 14.0 * k, 1.35 * k, *col);
         }
@@ -710,13 +714,14 @@ impl Game {
         let cam_pos = v.pos - fwd * 14.0 + Vec3::Z * 5.0;
         let head_pos = v.pos + fwd * 2.5 + Vec3::Z * 1.4;
         let head_dir = (fwd - Vec3::Z * 0.14).normalize();
-        let fog_start = s.fog_near.clamp(75.0, 115.0);
-        let fog_end = s.fog_far.clamp(fog_start + 170.0, 440.0);
-        // Slightly soften the bright daytime sky tint into realistic atmospheric horizon haze.
+        let fog_start = s.fog_near.clamp(70.0, 110.0);
+        let fog_end = s.fog_far.clamp(fog_start + 170.0, 420.0);
+        // Desaturate bright cyan WEATHER.INI sky into natural pale blue-grey horizon mist matching sky2.txr clouds.
+        let sky_luma = s.sun_sky[0] * 0.30 + s.sun_sky[1] * 0.59 + s.sun_sky[2] * 0.11;
         let fog_color = [
-            s.sun_sky[0] * 0.86 + sun_color[0] * 0.14,
-            s.sun_sky[1] * 0.86 + sun_color[1] * 0.14,
-            s.sun_sky[2] * 0.86 + sun_color[2] * 0.14,
+            (sky_luma * 0.62 + s.sun_sky[0] * 0.38) * 0.90 + sun_color[0] * 0.10,
+            (sky_luma * 0.62 + s.sun_sky[1] * 0.38) * 0.90 + sun_color[1] * 0.10,
+            (sky_luma * 0.62 + s.sun_sky[2] * 0.38) * 0.90 + sun_color[2] * 0.10,
         ];
         let angle = ((h - 6.0) / 12.0 * std::f32::consts::PI).clamp(0.15, std::f32::consts::PI - 0.15);
         let sun_dir = Vec3::new(angle.cos() * 0.75, 0.35, angle.sin().max(0.25)).normalize();

@@ -75,13 +75,13 @@ pub fn draw(
     let px_per_m = (map_size * 0.5) / radius_m;
     let bounds = (mx + 3.0, my + 3.0, mx + map_size - 3.0, my + map_size - 3.0);
 
-    // Background and border.
-    out.push(Rect { x: mx, y: my, w: map_size, h: map_size, color: [0.03, 0.05, 0.08, 0.78] });
-    let border = [0.75, 0.58, 0.25, 0.9];
-    out.push(Rect { x: mx, y: my, w: map_size, h: 2.0, color: border });
-    out.push(Rect { x: mx, y: my + map_size - 2.0, w: map_size, h: 2.0, color: border });
-    out.push(Rect { x: mx, y: my, w: 2.0, h: map_size, color: border });
-    out.push(Rect { x: mx + map_size - 2.0, y: my, w: 2.0, h: map_size, color: border });
+    // Metallic beveled frame matching original esc16.RES mirrors and pager.
+    out.push(Rect { x: mx - 3.0, y: my - 3.0, w: map_size + 6.0, h: map_size + 6.0, color: [0.12, 0.14, 0.18, 0.95] });
+    out.push(Rect { x: mx - 2.0, y: my - 2.0, w: map_size + 4.0, h: 2.0, color: [0.72, 0.76, 0.82, 0.9] });
+    out.push(Rect { x: mx - 2.0, y: my - 2.0, w: 2.0, h: map_size + 4.0, color: [0.62, 0.66, 0.72, 0.9] });
+    out.push(Rect { x: mx - 2.0, y: my + map_size, w: map_size + 4.0, h: 2.0, color: [0.22, 0.25, 0.30, 0.95] });
+    out.push(Rect { x: mx + map_size, y: my - 2.0, w: 2.0, h: map_size + 4.0, color: [0.22, 0.25, 0.30, 0.95] });
+    out.push(Rect { x: mx, y: my, w: map_size, h: map_size, color: [0.05, 0.08, 0.12, 0.80] });
 
     let pxy = [player_pos.x, player_pos.y];
     let pfwd = [player_fwd.x, player_fwd.y];

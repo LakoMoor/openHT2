@@ -236,7 +236,7 @@ impl Effects {
             }
             let id = self.objects[i][self.used[i]];
             self.used[i] += 1;
-            let scale = if q.material.starts_with("mvapor") || q.material.starts_with("msmoke") { 0.20 } else { 0.28 };
+            let scale = if q.material.starts_with("mvapor") || q.material.starts_with("msmoke") { 0.24 } else { 0.28 };
             let (w, h) = ((q.width.abs() * scale).max(0.01), (q.height.abs() * scale).max(0.01));
             let model = Mat4::from_cols(right.extend(0.0) * w, up.extend(0.0) * h, forward.extend(0.0), Vec4::new(q.position[0], q.position[1], q.position[2], 1.0));
             renderer.set_model(id, model);

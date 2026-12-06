@@ -97,10 +97,10 @@ fn shade(base: vec3<f32>, world_pos: vec3<f32>, world_normal: vec3<f32>, soft_no
 
 @fragment fn fs_sky(i: VOut) -> @location(0) vec4<f32> {
     let dir = normalize(i.world_pos - env.cam_pos);
-    // Planar perspective cloud ceiling projection: clouds recede naturally toward the horizon with zero seams.
-    let p_uv = dir.xy / (max(dir.z, 0.02) + 0.30) * 0.42 + env.sky_uv;
+    // Planar perspective cloud ceiling projection extending cleanly down to the horizon with zero cyan band.
+    let p_uv = dir.xy / (max(dir.z, 0.015) + 0.26) * 0.44 + env.sky_uv;
     let c = textureSample(tex, smp, p_uv) * tint;
-    let horizon = smoothstep(0.0, 0.22, dir.z);
+    let horizon = smoothstep(-0.02, 0.14, dir.z);
     let sky_lit = c.rgb * mix(env.sun_color, vec3<f32>(1.0, 1.0, 1.0), 0.15);
     let col = mix(env.fog_color, sky_lit, horizon);
     return vec4<f32>(col, 1.0);

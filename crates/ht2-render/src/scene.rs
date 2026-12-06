@@ -202,13 +202,11 @@ pub fn load_material_quads(res_path: &Path, names: &[String]) -> Result<Scene, S
                         let nx = (x as f32 + 0.5 - hw) / hw.max(1.0);
                         let ny = (y as f32 + 0.5 - hh) / hh.max(1.0);
                         let r = (nx * nx + ny * ny).sqrt();
-                        let radial = ((0.95 - r) / 0.55).clamp(0.0, 1.0);
-                        let radial = radial * radial * (3.0 - 2.0 * radial);
-                        let lum = (px[0] as f32 * 0.30 + px[1] as f32 * 0.59 + px[2] as f32 * 0.11) / 255.0;
-                        let luma_a = ((lum - 0.06) / 0.38).clamp(0.0, 1.0);
+                        // Keep the native ARGB4444 alpha channel (dark smoke stays visible),
+                        // only feathering the outermost quad edge and keeping peak alpha < 1.0 for pipeline_blend.
+                        let edge = ((1.0 - r) / 0.22).clamp(0.0, 1.0);
                         let orig_a = px[3] as f32 / 255.0;
-                        // Soft translucent smoke/dust alpha (max ~45%) so particles always route to pipeline_blend.
-                        let soft_a = (orig_a * radial * luma_a * 0.45).clamp(0.0, 0.48);
+                        let soft_a = (orig_a * edge * 0.72).clamp(0.0, 0.75);
                         px[3] = (soft_a * 255.0) as u8;
                     }
                 }
