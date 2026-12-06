@@ -148,3 +148,9 @@ Viewport/проекция 0x5adea0 совпали побитово на 240 па
 - Добавлены меню паузы по `Esc` (`MODE_PAUSE`), переход «Главное меню» (`0xa3` → `MODE_MAIN` поверх оригинального `m\back_main.txr` из `LOAD.RES` и шрифта `MENU.FON`) и клавиатурная навигация.
 - Выведен живой HUD игрока из `ht2_sim::world::World` (`PlayerHudInfo`: наличные, доля рынка, число грузов, статус розыска полицией / уровень радара, счётчик столкновений и одометр).
 - Реализован чистый Rust-парсер контейнера сохранений `.pl1` (OLE2 / CFBF) в `ht2-formats::save` и подкоманда `ht2-tool save-ls`, проверенные на реальном `ВОДИТЕЛЬ.pl1` (версия 4, устройство «Только клавиатура»).
+
+Выполнен третий спринт интеграции:
+- Добавлен парсер `WEATHER.INI` (`ht2-formats::weather`) с интерполяцией цвета неба/тумана по 24-часовому циклу и подключён динамический цикл дня и ночи в `ht2-render` (`Renderer::set_sky_color`) и `ht2-game` (`--hour H`, `Game::update_sky`).
+- Добавлена интерактивная биржа заказов (`F2` → `MODE_ORDERS` поверх `m\back_main.txr` + `MENU.FON`) и сдача груза (`F3` → `deliver_orders`), проверено сквозным тестом `player_can_accept_and_deliver_real_order_on_env` на реальной `ENV`.
+- Подключены оригинальные звуки из `COMMON/common1.res`: клаксон (`snd\horn.wav`, клавиша `H`) и двигатель (`snd\idle.wav` / `snd\full.wav` с масштабированием по оборотам) через WinMM в `ht2-game/src/audio.rs`.
+- Реализована полноценная CFBF/OLE2-запись `.pl1` (`CompoundFile::encode`, `PlayerProfile::encode`) с балансировкой дерева директорий, MiniFAT/MiniStream и обычным FAT; проверено round-trip тестом на реальном `ВОДИТЕЛЬ.pl1`.
