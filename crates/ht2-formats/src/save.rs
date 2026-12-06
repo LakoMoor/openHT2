@@ -6,6 +6,7 @@ use crate::{Error, Result};
 
 const CFBF_MAGIC: [u8; 8] = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
 const ENDOFCHAIN: u32 = 0xffff_fffe;
+#[cfg(test)]
 const FREESECT: u32 = 0xffff_ffff;
 
 /// Kind of a directory entry inside a Compound File.
