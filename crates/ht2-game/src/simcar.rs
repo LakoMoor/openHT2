@@ -218,6 +218,10 @@ mod mode_integration_tests {
         car.update_radar_panel();
         assert!(car.radar_lamp() > 0, "expected police within 30 m to light cabin radar lamp");
         assert!(car.radar_sound().is_some(), "expected police within 30 m to trigger radar sound");
+        let info = car.hud_info().expect("hud_info from live ai_world");
+        assert_eq!(info.money, 40000.0);
+        assert!(!info.wanted);
+        assert!(info.radar_lamp > 0);
     }
 }
 
@@ -301,6 +305,17 @@ pub struct SimCar {
     last_pos: Vec3,
 }
 
+
+/// Live player economy and police status snapshot from `ht2_sim::world::World`.
+#[derive(Clone, Copy, Default)]
+pub struct PlayerHudInfo {
+    pub money: f64,
+    pub share_pct: f64,
+    pub loads: usize,
+    pub wanted: bool,
+    pub radar_lamp: u8,
+    pub contacts: u64,
+}
 
 /// What is needed to draw a vehicle.
 pub struct Pose {
@@ -497,6 +512,20 @@ impl SimCar {
 
     pub fn odometer_km(&self) -> f64 {
         self.odometer_m * 0.001
+    }
+
+    pub fn hud_info(&self) -> Option<PlayerHudInfo> {
+        let w = self.ai_world.as_ref()?;
+        let p = w.players.iter().find(|p| p.kind == 1)?;
+        let wanted = p.police_score > 0.0 || p.hide || p.alarmed || p.scores.iter().any(|&s| s > 0.0);
+        Some(PlayerHudInfo {
+            money: p.money,
+            share_pct: p.share * 100.0,
+            loads: p.loads.len(),
+            wanted,
+            radar_lamp: self.radar_lamp,
+            contacts: self.vehicle_contacts,
+        })
     }
 
     /// Resolve vehicle-to-vehicle overlaps between active bodies (player and traffic) using the

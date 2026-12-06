@@ -349,6 +349,31 @@ fn hud(v: &Vehicle, size: (u32, u32), cab: bool) -> Vec<ht2_render::hud::Rect> {
     for (i, l) in lines.iter().enumerate() {
         text(&mut out, l, px + 10.0 * k, py + 42.0 * k + i as f32 * 15.0 * k, 2.0 * k * 0.5 + k * 0.5, white);
     }
+    if let Some(info) = v.hud_info() {
+        let green = [0.35, 1.0, 0.45, 1.0];
+        let red = [1.0, 0.3, 0.25, 1.0];
+        let econ = [
+            (format!("CASH  ${:.0}", info.money), amber),
+            (format!("SHARE {:.1}%  CARGO {}", info.share_pct, info.loads), white),
+            (
+                if info.wanted {
+                    "POLICE: WANTED".to_string()
+                } else if info.radar_lamp > 0 {
+                    format!("RADAR: LVL {}", info.radar_lamp)
+                } else {
+                    format!("POLICE: CLEAR  HITS {}", info.contacts)
+                },
+                if info.wanted || info.radar_lamp > 0 { red } else { green },
+            ),
+        ];
+        let ew = 195.0 * k;
+        let eh = 62.0 * k;
+        let (ex, ey) = (12.0 * k, h - eh - 12.0 * k);
+        out.push(Rect { x: ex, y: ey, w: ew, h: eh, color: [0.0, 0.0, 0.0, 0.55] });
+        for (i, (line, col)) in econ.iter().enumerate() {
+            text(&mut out, line, ex + 10.0 * k, ey + 10.0 * k + i as f32 * 16.0 * k, 1.5 * k, *col);
+        }
+    }
     let keys = format!("W/S GAS/BRAKE  A/D STEER  C {}  R RESTART  ESC MENU", if cab { "CHASE VIEW" } else { "CAB VIEW" });
     out.push(Rect { x: 8.0 * k, y: 8.0 * k, w: text_width(&keys, k) + 12.0 * k, h: 7.0 * k + 12.0 * k, color: [0.0, 0.0, 0.0, 0.45] });
     text(&mut out, &keys, 14.0 * k, 14.0 * k, k, white);

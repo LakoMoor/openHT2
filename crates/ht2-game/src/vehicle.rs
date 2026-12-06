@@ -195,6 +195,10 @@ impl Vehicle {
         self.sim.as_ref().map_or(0.0, SimCar::odometer_km)
     }
 
+    pub fn hud_info(&self) -> Option<crate::simcar::PlayerHudInfo> {
+        self.sim.as_ref().and_then(SimCar::hud_info)
+    }
+
     /// Copy the state of the ported vehicle into the fields the rest of the game reads.
     fn sync(&mut self) {
         let Some(s) = &self.sim else { return };
