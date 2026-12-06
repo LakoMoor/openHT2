@@ -460,6 +460,7 @@ fn run() -> Result<(), String> {
     let (mut map, mut truck, mut shot, mut seconds, mut overview) = ("ENV".to_string(), None, None, 10.0f32, false);
     let mut cab = false;
     let mut menu_shot: Option<u32> = None;
+    let mut start_hour: f32 = 10.0;
     while let Some(a) = args.next() {
         let mut val = || args.next().ok_or(USAGE.to_string());
         match a.as_str() {
@@ -470,6 +471,7 @@ fn run() -> Result<(), String> {
             "--overview" => overview = true,
             "--cab" => cab = true,
             "--menu" => menu_shot = Some(val()?.parse().map_err(|_| USAGE)?),
+            "--hour" => start_hour = val()?.parse().map_err(|_| USAGE)?,
             _ => dir = Some(PathBuf::from(a)),
         }
     }
@@ -483,6 +485,8 @@ fn run() -> Result<(), String> {
             let size = (1024, 768);
             let (_, device, queue) = pollster::block_on(request_device(&instance, None))?;
             let mut game = Game::new(Renderer::new(device, queue, wgpu::TextureFormat::Rgba8Unorm), world);
+            game.day_hour = start_hour;
+            game.update_sky(0.0);
             if let Some(mode) = menu_shot {
                 let rgba = menu::screen_input(&game.world.game_dir, mode, 16, size, game.world.vehicle.rating_world(), Some(&game.menu_buttons))?;
                 game.renderer.set_movie_frame(size, &rgba)?;
@@ -613,6 +617,8 @@ struct Game {
     trucks: HashMap<String, Option<Truck>>,
     /// The same objects for each computer vehicle, per model it has had.
     traffic_objects: Vec<HashMap<String, Vec<ObjectId>>>,
+    weather: ht2_formats::weather::WeatherFile,
+    day_hour: f32,
     world: World,
 }
 
@@ -632,6 +638,12 @@ fn place_parts(renderer: &mut Renderer, ids: &[ObjectId], t: &Truck, p: &simcar:
 }
 
 impl Game {
+    fn update_sky(&mut self, dt: f32) {
+        // 1 game hour per 2 real minutes (matching original accelerated day cycle)
+        self.day_hour = (self.day_hour + dt / 120.0).rem_euclid(24.0);
+        let s = self.weather.sample(0, self.day_hour, 0.0);
+        self.renderer.set_sky_color(s.sun_sky);
+    }
     fn restart_game(&mut self) {
         self.menu_mode = None;
         self.shown_menu = None;
@@ -727,7 +739,11 @@ impl Game {
         #[cfg(windows)]
         let radar_sound=match audio::RadarSound::load(&world.game_dir){Ok(s)=>Some(s),Err(e)=>{eprintln!("radar sound: {e}");None}};
         let effects=match effects::Effects::load(&mut renderer,&world.game_dir){Ok(e)=>Some(e),Err(e)=>{eprintln!("effects: {e}");None}};
-        let mut game = Game { effects,cockpit,#[cfg(windows)] radar_sound,renderer, textures, truck_objects, trucks: HashMap::new(), traffic_objects, world, movie: None, movie_mode: None, menu_mode: None, shown_menu: None, menu_buttons: Default::default(), action_index: 0, media_error: None };
+        let weather = fs::read_to_string(world.game_dir.join("WEATHER.INI"))
+            .map(|s| ht2_formats::weather::WeatherFile::parse(&s))
+            .unwrap_or_else(|_| ht2_formats::weather::WeatherFile::parse(""));
+        let mut game = Game { effects,cockpit,#[cfg(windows)] radar_sound,renderer, textures, truck_objects, trucks: HashMap::new(), traffic_objects, weather, day_hour: 10.0, world, movie: None, movie_mode: None, menu_mode: None, shown_menu: None, menu_buttons: Default::default(), action_index: 0, media_error: None };
+        game.update_sky(0.0);
         game.place_truck();
         game
     }
@@ -981,6 +997,7 @@ impl ApplicationHandler for App {
                     while self.acc >= STEP {
                         g.game.world.vehicle.step(input, &g.game.world.ground, STEP);
                         g.game.step_effects(STEP);
+                        g.game.update_sky(STEP);
                         #[cfg(windows)]
                         if let Some(sound)=&mut g.game.radar_sound {if let Err(e)=sound.update(g.game.world.vehicle.radar_sound()){eprintln!("radar sound: {e}");g.game.radar_sound=None;}}
                         self.acc -= STEP;

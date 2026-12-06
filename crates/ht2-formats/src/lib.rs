@@ -13,6 +13,7 @@ pub mod sexpr;
 pub mod tech;
 pub mod txr;
 pub mod way;
+pub mod weather;
 pub mod view_config;
 
 #[derive(Debug, thiserror::Error)]

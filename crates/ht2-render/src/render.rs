@@ -107,6 +107,7 @@ pub struct Renderer {
     hud_pipeline: wgpu::RenderPipeline,
     hud: Vec<crate::hud::Rect>,
     movie: crate::movie::Layer,
+    sky_color: [f64; 3],
 }
 
 fn uniform_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
@@ -226,7 +227,7 @@ impl Renderer {
             cache: None,
         });
         let movie = crate::movie::Layer::new(&device, format);
-        Self { device, queue, pipeline, pipeline_blend, obj_layout, mat_layout, sampler, white, objects: Vec::new(), texture_sets: Vec::new(), depth: None, hud_pipeline, hud: Vec::new(), movie }
+        Self { device, queue, pipeline, pipeline_blend, obj_layout, mat_layout, sampler, white, objects: Vec::new(), texture_sets: Vec::new(), depth: None, hud_pipeline, hud: Vec::new(), movie, sky_color: [0.45, 0.6, 0.8] }
     }
 
     /// Upload a scene's geometry and textures and return a handle to place it with [`set_model`](Self::set_model).
@@ -393,7 +394,7 @@ impl Renderer {
                     view: target,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: if cockpit { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(wgpu::Color { r: 0.45, g: 0.6, b: 0.8, a: 1.0 }) },
+                        load: if cockpit { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(wgpu::Color { r: self.sky_color[0], g: self.sky_color[1], b: self.sky_color[2], a: 1.0 }) },
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -450,6 +451,11 @@ impl Renderer {
         self.movie.set_frame(&self.device, &self.queue, size, rgba)
     }
     pub fn clear_movie(&mut self) { self.movie.clear(); }
+
+    /// Set the sky clear color (linear RGB in `0.0..=1.0`, e.g. sampled from `WEATHER.INI`).
+    pub fn set_sky_color(&mut self, rgb: [f32; 3]) {
+        self.sky_color = [rgb[0] as f64, rgb[1] as f64, rgb[2] as f64];
+    }
 
     /// Render offscreen and return tightly packed RGBA8.
     pub fn screenshot(&mut self, size: (u32, u32), view_proj: Mat4) -> Vec<u8> {
