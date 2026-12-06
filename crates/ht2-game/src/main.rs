@@ -1118,6 +1118,24 @@ impl ApplicationHandler for App {
                                     if let Err(e) = g.game.load_quicksave() { eprintln!("load failed: {e}"); }
                                     self.keys.clear();
                                 }
+                                0x130 => {
+                                    g.game.menu_mode = Some(menu::MODE_DRIVER);
+                                    g.game.shown_menu = None;
+                                    g.game.menu_buttons = Default::default();
+                                    self.keys.clear();
+                                }
+                                0x131 => {
+                                    g.game.menu_mode = Some(menu::MODE_CONTROLS);
+                                    g.game.shown_menu = None;
+                                    g.game.menu_buttons = Default::default();
+                                    self.keys.clear();
+                                }
+                                0x132 => {
+                                    g.game.menu_mode = Some(menu::MODE_EXIT);
+                                    g.game.shown_menu = None;
+                                    g.game.menu_buttons = Default::default();
+                                    self.keys.clear();
+                                }
                                 0x120..=0x124 => {
                                     let idx = (action - 0x120) as usize;
                                     let (prefix, _, _, _) = menu::DEALER_OFFERS[idx];
@@ -1198,6 +1216,24 @@ impl ApplicationHandler for App {
                                 }
                                 0x111 => {
                                     if let Err(e) = g.game.load_quicksave() { eprintln!("load failed: {e}"); }
+                                    self.keys.clear();
+                                }
+                                0x130 => {
+                                    g.game.menu_mode = Some(menu::MODE_DRIVER);
+                                    g.game.shown_menu = None;
+                                    g.game.menu_buttons = Default::default();
+                                    self.keys.clear();
+                                }
+                                0x131 => {
+                                    g.game.menu_mode = Some(menu::MODE_CONTROLS);
+                                    g.game.shown_menu = None;
+                                    g.game.menu_buttons = Default::default();
+                                    self.keys.clear();
+                                }
+                                0x132 => {
+                                    g.game.menu_mode = Some(menu::MODE_EXIT);
+                                    g.game.shown_menu = None;
+                                    g.game.menu_buttons = Default::default();
                                     self.keys.clear();
                                 }
                                 0x120..=0x124 => {

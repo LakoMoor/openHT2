@@ -6,6 +6,10 @@ pub const MODE_MAIN: u32 = 100;
 pub const MODE_PAUSE: u32 = 101;
 pub const MODE_ORDERS: u32 = 102;
 pub const MODE_DEALER: u32 = 103;
+pub const MODE_DRIVER: u32 = 104;
+pub const MODE_CONTROLS: u32 = 105;
+pub const MODE_EXIT: u32 = 106;
+pub const MODE_MAP: u32 = 107;
 
 /// Truck dealership catalogue: `(model_prefix, display_name, esc16_preview_mask, price)`.
 pub const DEALER_OFFERS: [(&str, &str, &str, f64); 5] = [
@@ -29,9 +33,13 @@ impl Buttons {
     fn ids_for(mode: u32, len: usize) -> &'static [u32] {
         match mode {
             MODE_PAUSE => &[0xac, 0x110, 0x111, 0xa8, 0xa3, 0xa4],
-            MODE_MAIN => &[0xac, 0xa8, 0x111, 0xac, 0xac, 0xac, 0xac, 0xa4],
+            MODE_MAIN => &[0xac, 0xa8, 0x130, 0xac, 0x131, 0xac, 0xac, 0x132],
             MODE_ORDERS => &[0x100, 0x101, 0x102, 0x103, 0x104, 0xac],
             MODE_DEALER => &[0x120, 0x121, 0x122, 0x123, 0x124, 0xac],
+            MODE_DRIVER => &[0x111, 0xa3],
+            MODE_CONTROLS => &[0xa3],
+            MODE_EXIT => &[0xa4, 0xa3],
+            MODE_MAP => &[0xac],
             _ if len == 3 => &[0xa8, 0xac, 0xa3],
             _ => &[0xa8, 0xa3],
         }
@@ -67,7 +75,8 @@ impl Buttons {
                 let ids = Self::ids_for(mode, count);
                 self.action = Some(ids[self.selected.min(ids.len() - 1)]);
             }
-            2 if mode == MODE_PAUSE || mode == MODE_ORDERS || mode == MODE_DEALER => self.action = Some(0xac),
+            2 if mode == MODE_PAUSE || mode == MODE_ORDERS || mode == MODE_DEALER || mode == MODE_MAP => self.action = Some(0xac),
+            2 if mode == MODE_DRIVER || mode == MODE_CONTROLS || mode == MODE_EXIT => self.action = Some(0xa3),
             _ => {}
         }
     }
@@ -99,6 +108,15 @@ pub fn button_rects(game: &Path, mode: u32, family: u32, size: (u32,u32)) -> Res
                 (x0, y0, x1, y1)
             })
             .collect());
+    }
+    if mode == MODE_DRIVER || mode == MODE_CONTROLS || mode == MODE_EXIT || mode == MODE_MAP {
+        let count = match mode { MODE_DRIVER | MODE_EXIT => 2usize, _ => 1usize };
+        let cx = size.0 as i32 / 2;
+        let y = size.1 as i32 - 84;
+        if count == 2 {
+            return Ok(vec![(cx - 220, y, cx - 20, y + 36), (cx + 20, y, cx + 220, y + 36)]);
+        }
+        return Ok(vec![(cx - 120, y, cx + 120, y + 36)]);
     }
     if mode == MODE_PAUSE || mode == MODE_ORDERS || mode == MODE_DEALER {
         let count = 6usize;
@@ -458,8 +476,127 @@ fn draw_overlay_menu(game: &Path, mode: u32, size: (u32, u32), world: Option<&ht
     Ok(rgba)
 }
 
+fn draw_submenu(game: &Path, mode: u32, size: (u32, u32), input: Option<&Buttons>) -> Result<Vec<u8>, String> {
+    let (w, h) = size;
+    let bg_name = match mode {
+        MODE_DRIVER => "d\\backDriv.txr",
+        MODE_CONTROLS => "c\\backCtrl.txr",
+        _ => "e\\backExit.txr",
+    };
+    let bg = ht2_formats::txr::decode(&load_res_entry(game, "LOAD.RES", bg_name)?).map_err(|e| e.to_string())?;
+    let mut rgba = vec![0u8; w as usize * h as usize * 4];
+    for y in 0..h as usize {
+        let sy = (y * bg.height as usize) / h as usize;
+        for x in 0..w as usize {
+            let sx = (x * bg.width as usize) / w as usize;
+            let src = (sy * bg.width as usize + sx) * 4;
+            let dst = (y * w as usize + x) * 4;
+            rgba[dst..dst + 4].copy_from_slice(&bg.rgba[src..src + 4]);
+        }
+    }
+    let data = std::fs::read(game.join("MENU.FON")).map_err(|e| e.to_string())?;
+    let font = ht2_formats::font::Font::parse(&data).map_err(|e| e.to_string())?;
+    let draw_text = |rgba: &mut [u8], text: &str, cx: i32, y: i32, color: [u8; 4]| {
+        let bytes = to_cp1251(text);
+        let tw = font.text_width(&bytes, true) as i32;
+        let mask = font.draw_mask((w as u16, h as u16), (cx - tw / 2, y), tw + 2, &bytes, true);
+        for (px, m) in rgba.chunks_exact_mut(4).zip(mask) {
+            if m != 0 {
+                px.copy_from_slice(&color);
+            }
+        }
+    };
+    let cx = w as i32 / 2;
+    let sx = w as f32 / 800.0;
+    let sy = h as f32 / 600.0;
+    match mode {
+        MODE_DRIVER => {
+            if let Ok(raw) = load_res_entry(game, "LOAD.RES", "d\\photo01.msk") {
+                if let Ok((mw, mh, mrgba)) = ht2_formats::msk::Mask::parse_rgba(&raw, 16) {
+                    let x0 = (110.0 * sx) as i32;
+                    let y0 = (135.0 * sy) as i32;
+                    blit_rgba_scaled(&mut rgba, size, &mrgba, (mw, mh), (x0, y0, x0 + (f32::from(mw) * sx) as i32, y0 + (f32::from(mh) * sy) as i32));
+                }
+            }
+            if let Ok(raw) = load_res_entry(game, "LOAD.RES", "d\\logo1.msk") {
+                if let Ok((mw, mh, mrgba)) = ht2_formats::msk::Mask::parse_rgba(&raw, 16) {
+                    let x0 = (580.0 * sx) as i32;
+                    let y0 = (145.0 * sy) as i32;
+                    blit_rgba_scaled(&mut rgba, size, &mrgba, (mw, mh), (x0, y0, x0 + (f32::from(mw) * sx) as i32, y0 + (f32::from(mh) * sy) as i32));
+                }
+            }
+            draw_text(&mut rgba, "ПРОФИЛЬ ВОДИТЕЛЯ", cx, (90.0 * sy) as i32, [255, 225, 130, 255]);
+            let mut profiles = Vec::new();
+            if let Ok(rd) = std::fs::read_dir(game) {
+                for ent in rd.flatten() {
+                    let p = ent.path();
+                    if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pl1")) {
+                        if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                            profiles.push(format!("{stem}.pl1"));
+                        }
+                    }
+                }
+            }
+            if std::path::Path::new("openht2_quicksave.pl1").is_file() {
+                profiles.push("openht2_quicksave.pl1 (QUICKSAVE)".into());
+            }
+            if profiles.is_empty() {
+                profiles.push("ВОДИТЕЛЬ.pl1".into());
+            }
+            for (i, name) in profiles.iter().take(6).enumerate() {
+                draw_text(&mut rgba, name, cx, (185.0 * sy) as i32 + i as i32 * 34, if i == 0 { [110, 255, 110, 255] } else { [230, 230, 230, 255] });
+            }
+        }
+        MODE_CONTROLS => {
+            draw_text(&mut rgba, "УПРАВЛЕНИЕ", cx, (78.0 * sy) as i32, [255, 225, 130, 255]);
+            let lines = [
+                "W / S  - ГАЗ И ТОРМОЗ",
+                "A / D  - РУЛЬ ВЛЕВО / ВПРАВО",
+                "C      - КАБИНА / ВНЕШНЯЯ КАМЕРА",
+                "L      - ФАРЫ",
+                "H      - КЛАКСОН",
+                "M / TAB- МИНИ-КАРТА / КАРТА ОБЛАСТИ",
+                "F1     - ЗЕРКАЛА ЗАДНЕГО ВИДА",
+                "F2 / F3- БИРЖА ЗАКАЗОВ / СДАТЬ ГРУЗ",
+                "F4 / F6- ЗАПРАВКА / РЕМОНТ",
+                "F5 / F9- СОХРАНИТЬ / ЗАГРУЗИТЬ (.PL1)",
+                "F7     - АВТОСАЛОН",
+            ];
+            for (i, line) in lines.iter().enumerate() {
+                draw_text(&mut rgba, line, cx, (132.0 * sy) as i32 + i as i32 * 32, [235, 240, 235, 255]);
+            }
+        }
+        _ => {
+            draw_text(&mut rgba, "ВЫЙТИ ИЗ ИГРЫ?", cx, (240.0 * sy) as i32, [255, 225, 130, 255]);
+        }
+    }
+    let rects = button_rects(game, mode, 16, size)?;
+    let selected = input.map_or(0, |b| b.selected);
+    let labels: &[&str] = match mode {
+        MODE_DRIVER => &["ЗАГРУЗИТЬ", "НАЗАД"],
+        MODE_EXIT => &["ДА", "НЕТ"],
+        _ => &["НАЗАД"],
+    };
+    for (i, (&(x0, y0, x1, y1), &label)) in rects.iter().zip(labels).enumerate() {
+        let active = i == selected;
+        for y in y0.max(0) as usize..y1.min(h as i32) as usize {
+            for x in x0.max(0) as usize..x1.min(w as i32) as usize {
+                let d = (y * w as usize + x) * 4;
+                rgba[d] = (rgba[d] as u16 / 2).min(255) as u8;
+                rgba[d + 1] = (rgba[d + 1] as u16 / 2 + if active { 75 } else { 0 }).min(255) as u8;
+                rgba[d + 2] = (rgba[d + 2] as u16 / 2).min(255) as u8;
+            }
+        }
+        draw_text(&mut rgba, label, (x0 + x1) / 2, y0 + 11, if active { [90, 255, 90, 255] } else { [240, 240, 240, 255] });
+    }
+    Ok(rgba)
+}
+
 pub fn screen_input(game: &Path, mode: u32, family: u32, size: (u32, u32),
     world: Option<&ht2_sim::world::World>, input: Option<&Buttons>) -> Result<Vec<u8>, String> {
+    if mode == MODE_DRIVER || mode == MODE_CONTROLS || mode == MODE_EXIT {
+        return draw_submenu(game, mode, size, input);
+    }
     if mode == MODE_MAIN || mode == MODE_PAUSE || mode == MODE_ORDERS || mode == MODE_DEALER {
         return draw_overlay_menu(game, mode, size, world, input);
     }
@@ -600,7 +737,7 @@ mod tests {
         m.key(MODE_MAIN, 8, -1);
         assert_eq!(m.selected, 7);
         m.key(MODE_MAIN, 8, 0);
-        assert_eq!(m.action.take(), Some(0xa4));
+        assert_eq!(m.action.take(), Some(0x132));
     }
     #[test]
     fn button_mouse_matches_original() {
