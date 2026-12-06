@@ -23,7 +23,7 @@ mod effects;
 use glam::{Mat4, Vec3};
 use ground::Ground;
 use ht2_formats::{b3d, sdte, sexpr, tech};
-use ht2_render::{request_device, save_png, scene, ObjectId, Renderer, Scene, TexturesId};
+use ht2_render::{request_device, save_png, scene, EnvParams, ObjectId, Renderer, Scene, TexturesId};
 use std::{
     collections::{HashMap, HashSet},
     fs,
@@ -461,6 +461,7 @@ fn run() -> Result<(), String> {
     let mut cab = false;
     let mut menu_shot: Option<u32> = None;
     let mut start_hour: f32 = 10.0;
+    let mut force_headlights = false;
     while let Some(a) = args.next() {
         let mut val = || args.next().ok_or(USAGE.to_string());
         match a.as_str() {
@@ -472,6 +473,7 @@ fn run() -> Result<(), String> {
             "--cab" => cab = true,
             "--menu" => menu_shot = Some(val()?.parse().map_err(|_| USAGE)?),
             "--hour" => start_hour = val()?.parse().map_err(|_| USAGE)?,
+            "--headlights" => force_headlights = true,
             _ => dir = Some(PathBuf::from(a)),
         }
     }
@@ -486,6 +488,7 @@ fn run() -> Result<(), String> {
             let (_, device, queue) = pollster::block_on(request_device(&instance, None))?;
             let mut game = Game::new(Renderer::new(device, queue, wgpu::TextureFormat::Rgba8Unorm), world);
             game.day_hour = start_hour;
+            game.headlights = force_headlights || start_hour < 6.0 || start_hour >= 20.0;
             game.update_sky(0.0);
             if let Some(mode) = menu_shot {
                 if mode == menu::MODE_ORDERS {
@@ -554,6 +557,7 @@ fn run() -> Result<(), String> {
                         };
                         game.place_cockpit(cockpit_visible);
                         game.place_effects(vp);
+                        game.update_sky(0.0);
                         game.renderer.set_hud(if cockpit_visible && game.cockpit.is_some() { Vec::new() } else { hud(&game.world.vehicle, size, cab) });
                         let rgba = game.renderer.screenshot(size, vp);
                         save_png(&dir.join(format!("frame_{frame_idx:04}.png")), size, &rgba)?;
@@ -589,6 +593,7 @@ fn run() -> Result<(), String> {
             };
             game.place_cockpit(cockpit_visible);
             game.place_effects(vp);
+            game.update_sky(0.0);
             println!("live particles: {}", game.effects.as_ref().map_or(0, |e| e.live()));
             if let Some(e) = &game.effects { e.dump(); }
             game.renderer.set_hud(if cockpit_visible && game.cockpit.is_some() {Vec::new()}else{hud(&game.world.vehicle, size, cab)});
@@ -631,6 +636,7 @@ struct Game {
     traffic_objects: Vec<HashMap<String, Vec<ObjectId>>>,
     weather: ht2_formats::weather::WeatherFile,
     day_hour: f32,
+    headlights: bool,
     world: World,
 }
 
@@ -654,7 +660,54 @@ impl Game {
         // 1 game hour per 2 real minutes (matching original accelerated day cycle)
         self.day_hour = (self.day_hour + dt / 120.0).rem_euclid(24.0);
         let s = self.weather.sample(0, self.day_hour, 0.0);
-        self.renderer.set_sky_color(s.sun_sky);
+        let h = self.day_hour;
+        // Smooth daylight factor from 0.0 (night) to 1.0 (day) with warm sunrise/sunset tint.
+        let day_f = if (8.0..=17.0).contains(&h) {
+            1.0
+        } else if (5.0..8.0).contains(&h) {
+            (h - 5.0) / 3.0
+        } else if (17.0..21.0).contains(&h) {
+            1.0 - (h - 17.0) / 4.0
+        } else {
+            0.0
+        };
+        let dusk_f = if (17.0..20.5).contains(&h) {
+            1.0 - ((h - 19.0).abs() / 1.8).min(1.0)
+        } else if (5.5..8.0).contains(&h) {
+            1.0 - ((h - 6.75).abs() / 1.25).min(1.0)
+        } else {
+            0.0
+        };
+        let night_amb = [0.22f32, 0.26, 0.36];
+        let mut sun_color = [
+            night_amb[0] + (1.0 - night_amb[0]) * day_f,
+            night_amb[1] + (1.0 - night_amb[1]) * day_f,
+            night_amb[2] + (1.0 - night_amb[2]) * day_f,
+        ];
+        // Blend warm sunset/sunrise tint from WEATHER.INI sun_sky.
+        for i in 0..3 {
+            let warm = [1.0, 0.72, 0.50][i];
+            sun_color[i] = sun_color[i] * (1.0 - dusk_f * 0.45) + warm * (dusk_f * 0.45);
+        }
+        let v = &self.world.vehicle;
+        let fwd = v.forward();
+        let cam_pos = v.pos - fwd * 14.0 + Vec3::Z * 5.0;
+        let head_pos = v.pos + fwd * 2.5 + Vec3::Z * 1.4;
+        let head_dir = (fwd - Vec3::Z * 0.14).normalize();
+        let fog_start = s.fog_near.max(85.0);
+        let fog_end = s.fog_far.max(fog_start + 180.0);
+        self.renderer.set_environment(EnvParams {
+            fog_color: s.sun_sky,
+            fog_start,
+            sun_color,
+            fog_end,
+            cam_pos: cam_pos.to_array(),
+            head_on: if self.headlights { 1.0 } else { 0.0 },
+            head_pos: head_pos.to_array(),
+            head_range: 110.0,
+            head_dir: head_dir.to_array(),
+            _pad: 0.0,
+        });
     }
     fn restart_game(&mut self) {
         self.menu_mode = None;
@@ -758,7 +811,7 @@ impl Game {
         let weather = fs::read_to_string(world.game_dir.join("WEATHER.INI"))
             .map(|s| ht2_formats::weather::WeatherFile::parse(&s))
             .unwrap_or_else(|_| ht2_formats::weather::WeatherFile::parse(""));
-        let mut game = Game { effects,cockpit,#[cfg(windows)] radar_sound,#[cfg(windows)] horn_sound,#[cfg(windows)] engine_sound,renderer, textures, truck_objects, trucks: HashMap::new(), traffic_objects, weather, day_hour: 10.0, world, movie: None, movie_mode: None, menu_mode: None, shown_menu: None, menu_buttons: Default::default(), action_index: 0, media_error: None };
+        let mut game = Game { effects,cockpit,#[cfg(windows)] radar_sound,#[cfg(windows)] horn_sound,#[cfg(windows)] engine_sound,renderer, textures, truck_objects, trucks: HashMap::new(), traffic_objects, weather, day_hour: 10.0, headlights: false, world, movie: None, movie_mode: None, menu_mode: None, shown_menu: None, menu_buttons: Default::default(), action_index: 0, media_error: None };
         game.update_sky(0.0);
         game.place_truck();
         game
@@ -1016,6 +1069,12 @@ impl ApplicationHandler for App {
                         }
                         if code == KeyCode::KeyC {
                             self.cab = !self.cab;
+                        }
+                        if code == KeyCode::KeyL {
+                            if let Some(g) = self.gfx.as_mut() {
+                                g.game.headlights = !g.game.headlights;
+                                g.game.update_sky(0.0);
+                            }
                         }
                         if code == KeyCode::KeyR {
                             if let Some(g) = self.gfx.as_mut() {

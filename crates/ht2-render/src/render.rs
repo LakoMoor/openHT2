@@ -14,31 +14,71 @@ pub fn original_view_projection(view:&[f32;16],projection:&[f32;16])->Mat4 {
 }
 
 const SHADER: &str = r#"
-struct Object { mvp: mat4x4<f32> };
+struct Object { mvp: mat4x4<f32>, model: mat4x4<f32> };
 @group(0) @binding(0) var<uniform> obj: Object;
 @group(1) @binding(0) var tex: texture_2d<f32>;
 @group(1) @binding(1) var smp: sampler;
 @group(1) @binding(2) var<uniform> tint: vec4<f32>;
 
-struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
+struct Env {
+    fog_color: vec3<f32>,
+    fog_start: f32,
+    sun_color: vec3<f32>,
+    fog_end: f32,
+    cam_pos: vec3<f32>,
+    head_on: f32,
+    head_pos: vec3<f32>,
+    head_range: f32,
+    head_dir: vec3<f32>,
+    _pad: f32,
+};
+@group(2) @binding(0) var<uniform> env: Env;
+
+struct VOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) world_pos: vec3<f32>,
+};
 
 @vertex fn vs(@location(0) p: vec3<f32>, @location(1) uv: vec2<f32>) -> VOut {
     var o: VOut;
     o.pos = obj.mvp * vec4<f32>(p, 1.0);
     o.uv = uv;
+    o.world_pos = (obj.model * vec4<f32>(p, 1.0)).xyz;
     return o;
+}
+
+fn shade(base: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
+    var light = env.sun_color;
+    if (env.head_on > 0.5) {
+        let to_pt = world_pos - env.head_pos;
+        let dist = length(to_pt);
+        if (dist > 0.5 && dist < env.head_range) {
+            let dir = to_pt / dist;
+            let cos_a = dot(dir, normalize(env.head_dir));
+            let cone = smoothstep(0.80, 0.96, cos_a);
+            let atten = 1.0 - dist / env.head_range;
+            let beam = cone * atten * atten * 1.45;
+            light = light + vec3<f32>(1.0, 0.96, 0.82) * beam;
+        }
+    }
+    let lit = min(base * light, vec3<f32>(1.0, 1.0, 1.0));
+    let cam_dist = length(world_pos - env.cam_pos);
+    let fog_span = max(env.fog_end - env.fog_start, 1.0);
+    let fog_f = clamp((cam_dist - env.fog_start) / fog_span, 0.0, 1.0);
+    return mix(lit, env.fog_color, fog_f);
 }
 
 @fragment fn fs(i: VOut) -> @location(0) vec4<f32> {
     let c = textureSample(tex, smp, i.uv) * tint;
     if (c.a < 0.5) { discard; }
-    return vec4<f32>(c.rgb, 1.0);
+    return vec4<f32>(shade(c.rgb, i.world_pos), 1.0);
 }
 
 @fragment fn fs_blend(i: VOut) -> @location(0) vec4<f32> {
     let c = textureSample(tex, smp, i.uv) * tint;
     if (c.a < 0.01) { discard; }
-    return c;
+    return vec4<f32>(shade(c.rgb, i.world_pos), c.a);
 }
 "#;
 
@@ -92,6 +132,46 @@ pub struct ObjectId(usize);
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct TexturesId(usize);
 
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct ObjectUniform {
+    mvp: [f32; 16],
+    model: [f32; 16],
+}
+
+/// Atmospheric fog, time-of-day ambient light and vehicle headlight beam parameters.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable, Debug)]
+pub struct EnvParams {
+    pub fog_color: [f32; 3],
+    pub fog_start: f32,
+    pub sun_color: [f32; 3],
+    pub fog_end: f32,
+    pub cam_pos: [f32; 3],
+    pub head_on: f32,
+    pub head_pos: [f32; 3],
+    pub head_range: f32,
+    pub head_dir: [f32; 3],
+    pub _pad: f32,
+}
+
+impl Default for EnvParams {
+    fn default() -> Self {
+        Self {
+            fog_color: [0.45, 0.6, 0.8],
+            fog_start: 1.0e6,
+            sun_color: [1.0, 1.0, 1.0],
+            fog_end: 2.0e6,
+            cam_pos: [0.0; 3],
+            head_on: 0.0,
+            head_pos: [0.0; 3],
+            head_range: 95.0,
+            head_dir: [1.0, 0.0, 0.0],
+            _pad: 0.0,
+        }
+    }
+}
+
 pub struct Renderer {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
@@ -99,6 +179,9 @@ pub struct Renderer {
     pipeline_blend: wgpu::RenderPipeline,
     obj_layout: wgpu::BindGroupLayout,
     mat_layout: wgpu::BindGroupLayout,
+    env_buf: wgpu::Buffer,
+    env_bind: wgpu::BindGroup,
+    env: EnvParams,
     sampler: wgpu::Sampler,
     white: wgpu::TextureView,
     objects: Vec<Object>,
@@ -151,9 +234,24 @@ impl Renderer {
                 uniform_entry(2, wgpu::ShaderStages::FRAGMENT),
             ],
         });
+        let env_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("env_layout"),
+            entries: &[uniform_entry(0, wgpu::ShaderStages::FRAGMENT)],
+        });
+        let env = EnvParams::default();
+        let env_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("env"),
+            contents: bytemuck::bytes_of(&env),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let env_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("env_bind"),
+            layout: &env_layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: env_buf.as_entire_binding() }],
+        });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: None,
-            bind_group_layouts: &[&obj_layout, &mat_layout],
+            bind_group_layouts: &[&obj_layout, &mat_layout, &env_layout],
             push_constant_ranges: &[],
         });
         let make_pipeline = |entry: &str, blend: Option<wgpu::BlendState>, depth_write: bool| {
@@ -227,7 +325,7 @@ impl Renderer {
             cache: None,
         });
         let movie = crate::movie::Layer::new(&device, format);
-        Self { device, queue, pipeline, pipeline_blend, obj_layout, mat_layout, sampler, white, objects: Vec::new(), texture_sets: Vec::new(), depth: None, hud_pipeline, hud: Vec::new(), movie, sky_color: [0.45, 0.6, 0.8] }
+        Self { device, queue, pipeline, pipeline_blend, obj_layout, mat_layout, env_buf, env_bind, env, sampler, white, objects: Vec::new(), texture_sets: Vec::new(), depth: None, hud_pipeline, hud: Vec::new(), movie, sky_color: [0.45, 0.6, 0.8] }
     }
 
     /// Upload a scene's geometry and textures and return a handle to place it with [`set_model`](Self::set_model).
@@ -306,7 +404,7 @@ impl Renderer {
             .collect();
         let mvp = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("mvp"),
-            size: 64,
+            size: std::mem::size_of::<ObjectUniform>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -373,15 +471,23 @@ impl Renderer {
         self.draw_viewport(target,size,original_view_projection(view,projection),viewport)
     }
 
+    /// Update atmospheric fog, sun lighting and vehicle headlight beam parameters.
+    pub fn set_environment(&mut self, env: EnvParams) {
+        self.env = env;
+        self.sky_color = [env.fog_color[0] as f64, env.fog_color[1] as f64, env.fog_color[2] as f64];
+    }
+
     fn draw_region(&mut self, target: &wgpu::TextureView, size: (u32, u32), view_proj: Mat4, viewport:Option<[u32;4]>) {
         let mut movie_encoder = self.device.create_command_encoder(&Default::default());
         if self.movie.draw(&mut movie_encoder, target, size) {
             self.queue.submit([movie_encoder.finish()]);
             return;
         }
+        self.queue.write_buffer(&self.env_buf, 0, bytemuck::bytes_of(&self.env));
         for o in &self.objects {
             let mvp = view_proj * o.model;
-            self.queue.write_buffer(&o.mvp, 0, bytemuck::cast_slice(&mvp.to_cols_array()));
+            let u = ObjectUniform { mvp: mvp.to_cols_array(), model: o.model.to_cols_array() };
+            self.queue.write_buffer(&o.mvp, 0, bytemuck::bytes_of(&u));
         }
         self.depth_view(size);
         let depth = &self.depth.as_ref().unwrap().0;
@@ -411,6 +517,7 @@ impl Renderer {
             }
             for blended in [false, true] {
                 pass.set_pipeline(if blended { &self.pipeline_blend } else { &self.pipeline });
+                pass.set_bind_group(2, &self.env_bind, &[]);
                 for o in self.objects.iter().filter(|o| o.visible && o.cockpit == cockpit) {
                     pass.set_bind_group(0, &o.bind, &[]);
                     for b in o.batches.iter().filter(|b| b.blend == blended) {
