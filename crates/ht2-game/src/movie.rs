@@ -3,6 +3,7 @@
 use std::{ffi::OsStr, io::{Read, ErrorKind}, path::Path, process::{Child, Command, Stdio}, sync::mpsc::{self, Receiver, TryRecvError}, thread::{self, JoinHandle}, time::Duration};
 
 pub struct Frame {
+    #[allow(dead_code)]
     pub number: u64,
     pub time: Duration,
     pub rgba: Vec<u8>,

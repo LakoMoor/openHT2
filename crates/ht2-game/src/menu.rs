@@ -189,6 +189,7 @@ fn resource(game: &Path, family: u32, name: &str) -> Result<Vec<u8>, String> {
 
 /// Centered backdrop and rating text, following the single-player branch of
 /// `0x51f760`. Buttons and multiplayer outcomes are not yet composed.
+#[allow(dead_code)]
 pub fn screen(game: &Path, mode: u32, family: u32, size: (u32, u32),
     world: Option<&ht2_sim::world::World>) -> Result<Vec<u8>, String> {
     screen_input(game,mode,family,size,world,None)

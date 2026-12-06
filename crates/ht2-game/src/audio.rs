@@ -110,7 +110,9 @@ mod windows {
                 WAIT_OBJECT_0 => Ok(true), WAIT_TIMEOUT => Ok(false), _ => Err("audio completion wait failed".into()),
             }
         }
+        #[allow(dead_code)]
         pub fn pause(&self) -> Result<(), String> { check(unsafe { waveOutPause(self.device) }, "waveOutPause") }
+        #[allow(dead_code)]
         pub fn resume(&self) -> Result<(), String> { check(unsafe { waveOutRestart(self.device) }, "waveOutRestart") }
         /// Device sample position is the video clock; rendering speed must not alter audio.
         pub fn position(&self) -> Result<std::time::Duration, String> {

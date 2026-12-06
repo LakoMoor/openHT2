@@ -49,7 +49,7 @@ fn fdiv(a: f64, b: f64) -> f64 {
 }
 
 /// `0x57eae0(a, rec, b)`.
-#[allow(unused_assignments, unused_variables, unused_mut, clippy::all)]
+#[allow(unused_assignments, unused_variables, unused_mut, unreachable_code, clippy::all)]
 pub fn contact_resolve(m: &mut Mem, a: u32, rec: u32, b: u32, o: &mut dyn ResolveOwner) {
     const S: u32 = 0x7ffe_f000 + 0x50000;
     for i in 0..(0x2400 / 4) {

@@ -130,17 +130,13 @@ pub fn mesh_collect(m: &mut Mem, node: u32, owner: &mut dyn CollectOwner) -> u32
                 m.set_u32(mat + 4 * i, w);
             }
             let shape = m.u32(node + 0x2c);
-            let mut parent = 0;
-            if m.u32(shape + 0x10) == 4 {
-                parent = m.u32(shape + 0x3c);
-                if parent != 0 {
-                    node_world_matrix(m, parent, mat);
-                }
+            let parent = if m.u32(shape + 0x10) == 4 {
+                m.u32(shape + 0x3c)
             } else {
-                parent = m.u32(GROUP_CACHE);
-                if parent != 0 {
-                    node_world_matrix(m, parent, mat);
-                }
+                m.u32(GROUP_CACHE)
+            };
+            if parent != 0 {
+                node_world_matrix(m, parent, mat);
             }
             let r = m.f32(m.u32(node + 0x3c)) as f64;
             let c = m.u32(node + 0x48);

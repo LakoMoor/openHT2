@@ -2,7 +2,7 @@
 //! STAND-IN: the vehicle layer `0x54xxxx` (the fields the original reads to decide when to emit)
 //! is not ported, so emission is driven by throttle and speed of the ported vehicle instead.
 use crate::particles::ParticleWorld;
-use glam::{Mat4, Vec3, Vec4};
+use glam::{Mat4, Vec4};
 use ht2_formats::res::{Res, Section};
 use ht2_render::render::{ObjectId, Renderer, TexturesId};
 use ht2_render::scene::{load_material_quads, Scene};

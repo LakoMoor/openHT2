@@ -663,6 +663,7 @@ impl World for SceneWorld<'_> {
 /// Ray world for `ht2_sim::scene_host::SceneHost` (the owner call `[vtable+0x34]` of `0x54cb90`). **Stand-in:** the original
 /// owner is the scene-graph object of the vehicle's room; here the room is found below the segment start (`room_at`) and the
 /// road of it (and of the room the segment leads into) is queried with the kind as mode, on the query record in the host memory.
+#[allow(dead_code)]
 pub struct RayRooms<'a> {
     pub scene: &'a Scene,
 }

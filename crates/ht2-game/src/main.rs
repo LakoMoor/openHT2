@@ -8,10 +8,15 @@ mod movie;
 mod menu;
 mod camera;
 mod cockpit;
+#[allow(dead_code)]
 mod event_scene;
+#[allow(dead_code)]
 mod event_heap;
+#[allow(dead_code)]
 mod particle_memory;
+#[allow(dead_code)]
 mod particle_runtime;
+#[allow(dead_code)]
 mod particles;
 mod effects;
 

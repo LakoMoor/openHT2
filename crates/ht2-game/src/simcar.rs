@@ -587,6 +587,7 @@ impl SimCar {
         }
     }
 
+    #[allow(dead_code)]
     pub fn vehicle_contacts(&self) -> u64 {
         self.vehicle_contacts
     }
@@ -873,9 +874,11 @@ impl SimCar {
     }
     /// Query from the current physical body, with an explicit scene wrapper
     /// owned by the caller. Full original scene-vehicle scheduling is pending.
+    #[allow(dead_code)]
     pub fn bind_event_scene(&mut self,scene:&crate::event_scene::EventScene,vehicle:u32,root_name:&str)->Result<(),String> {
         scene.install(&mut self.m);scene.bind_vehicle(&mut self.m,vehicle,root_name)
     }
+    #[allow(dead_code)]
     pub fn query_scene_events(&mut self,vehicle:u32,hooks:&mut impl ht2_sim::scene_events::EventHooks) {
         struct Query<'a,H>{pose:[f32;12],vehicle:u32,hooks:&'a mut H}
         impl<H> ht2_sim::ai_scene::ObstacleSourceHooks for Query<'_,H> {
@@ -895,6 +898,7 @@ impl SimCar {
     /// The caller supplies the installed scene wrapper, player identity and
     /// flags, and owns its command heap for the wrapper's entire lifetime.
     /// This is an explicit bridge, not yet the game's automatic scene pass.
+    #[allow(dead_code)]
     pub fn update_traffic_scene_events(&mut self,slot:usize,vehicle:u32,player_id:u32,flags:u32,heap:&mut crate::event_heap::EventHeap)->bool {
         let Some(&(body,_))=self.traffic.get(slot) else{return false};
         let Some(owner)=self.slot_player.get(slot).copied().flatten() else{return false};

@@ -910,7 +910,7 @@ pub fn body_point_contacts(m: &mut Mem, body: u32, mat: u32, set: u32, flags: u3
             if flags & 0x10 != 0 {
                 let r = [f(m, body + 0x1420), f(m, body + 0x1424), f(m, body + 0x1428)];
                 let n = [f(m, body + 0x142c), f(m, body + 0x1430), f(m, body + 0x1434)];
-                let side = |m: &Mem, q: u32| (((f(m, q + 8) - r[2]) * n[2] + (f(m, q + 4) - r[1]) * n[1]) + (f(m, q) - r[0]) * n[0]);
+                let side = |m: &Mem, q: u32| ((f(m, q + 8) - r[2]) * n[2] + (f(m, q + 4) - r[1]) * n[1]) + (f(m, q) - r[0]) * n[0];
                 let flag = m.u32(body + 0x1444);
                 let mut d0 = side(m, p0);
                 let mut d1 = side(m, p1) as f32 as f64;

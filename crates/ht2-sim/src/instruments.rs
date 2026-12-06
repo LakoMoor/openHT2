@@ -4040,7 +4040,7 @@ pub fn net_veh_in_put(m: &mut Mem, p: u32) -> bool {
         m.set_u16(p + 0x14, at as u16);
         return at as i32 == m.i32(p + 4);
     }
-    let mut put = |m: &mut Mem, at: &mut u32, v: u8| {
+    let put = |m: &mut Mem, at: &mut u32, v: u8| {
         byte(m, *at, v);
         *at += 1;
     };

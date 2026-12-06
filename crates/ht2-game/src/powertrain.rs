@@ -25,6 +25,7 @@ pub struct Output {
     /// Remaining fuel, litres.
     pub fuel: f32,
     /// Engine state: 0 off, 1 starting, 2 running, 3 stalled / out of fuel.
+    #[allow(dead_code)]
     pub engine_state: i32,
     /// For diagnostics: gear being shifted to, shift code, and the throttle after processing.
     pub target_gear: i32,
