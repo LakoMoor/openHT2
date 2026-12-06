@@ -2,25 +2,39 @@
 //! Buttons and multiplayer outcomes still require porting.
 use std::path::Path;
 
+pub const MODE_MAIN: u32 = 100;
+pub const MODE_PAUSE: u32 = 101;
+
 #[derive(Default)]
 pub struct Buttons {
     pub cursor: Option<(i32,i32)>,
     pub captured: Option<usize>,
-    pub bits: [u32;3],
+    pub bits: [u32;4],
+    pub selected: usize,
     /// Routed actions awaiting their original menu transition implementation.
     pub action: Option<u32>,
 }
 impl Buttons {
-    pub fn event(&mut self, rects: &[(i32,i32,i32,i32)], message: u32) {
+    fn ids_for(mode: u32, len: usize) -> &'static [u32] {
+        match mode {
+            MODE_PAUSE => &[0xac, 0xa8, 0xa3, 0xa4],
+            MODE_MAIN => &[0xa8, 0xac, 0xa4],
+            _ if len == 3 => &[0xa8, 0xac, 0xa3],
+            _ => &[0xa8, 0xa3],
+        }
+    }
+    pub fn event(&mut self, mode: u32, rects: &[(i32,i32,i32,i32)], message: u32) {
         let inside = |i: usize| self.cursor.is_some_and(|(x,y)| {
             let r = rects[i]; x >= r.0 && y >= r.1 && x <= r.2 && y <= r.3
         });
         let target = self.captured.or_else(|| (0..rects.len()).find(|&i| inside(i)));
         if let Some(i) = target {
             let hit = inside(i);
+            if hit { self.selected = i; }
             if message == 0x200 { button_move(&mut self.bits[i],self.captured == Some(i),hit); }
             else {
-                let id = if rects.len() == 3 { [0xa8,0xac,0xa3][i] } else { [0xa8,0xa3][i] };
+                let ids = Self::ids_for(mode, rects.len());
+                let id = ids[i.min(ids.len() - 1)];
                 let routed = button_mouse(id,false,&mut self.bits[i],message,hit);
                 if message == 0x201 { self.captured = Some(i); }
                 if message == 0x202 {
@@ -30,9 +44,32 @@ impl Buttons {
             }
         }
     }
+    /// Keyboard navigation: -1 up, 1 down, 0 activate, 2 escape.
+    pub fn key(&mut self, mode: u32, count: usize, dir: i32) {
+        if count == 0 { return; }
+        match dir {
+            -1 => self.selected = if self.selected == 0 { count - 1 } else { self.selected - 1 },
+            1 => self.selected = (self.selected + 1) % count,
+            0 => {
+                let ids = Self::ids_for(mode, count);
+                self.action = Some(ids[self.selected.min(ids.len() - 1)]);
+            }
+            2 if mode == MODE_PAUSE => self.action = Some(0xac),
+            _ => {}
+        }
+    }
 }
 
 pub fn button_rects(game: &Path, mode: u32, family: u32, size: (u32,u32)) -> Result<Vec<(i32,i32,i32,i32)>,String> {
+    if mode == MODE_MAIN || mode == MODE_PAUSE {
+        let count = if mode == MODE_PAUSE { 4 } else { 3 };
+        let cx = size.0 as i32 / 2;
+        let top = size.1 as i32 / 2 - (count as i32 * 44) / 2 + 20;
+        return Ok((0..count).map(|i| {
+            let y = top + i as i32 * 48;
+            (cx - 170, y, cx + 170, y + 34)
+        }).collect());
+    }
     let t = background(game,mode,family)?;
     let offset = ((t.width as i32-size.0 as i32)/2,(t.height as i32-size.1 as i32)/2);
     let names: &[&str] = if mode == 2 { &["ow_rest","ow_cont","ow_main"] } else { &["o_rest","o_main"] };
@@ -194,8 +231,113 @@ pub fn screen(game: &Path, mode: u32, family: u32, size: (u32, u32),
     world: Option<&ht2_sim::world::World>) -> Result<Vec<u8>, String> {
     screen_input(game,mode,family,size,world,None)
 }
+fn load_res_entry(game: &Path, archive_rel: &str, name: &str) -> Result<Vec<u8>, String> {
+    let path = game.join(archive_rel);
+    let data = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let archive = ht2_formats::res::Res::parse(&data).map_err(|e| e.to_string())?;
+    for section in &archive.sections {
+        if let ht2_formats::res::Section::Files { entries, .. } = section {
+            if let Some(entry) = entries.iter().find(|e| e.name().eq_ignore_ascii_case(name)) {
+                return Ok(entry.data.to_vec());
+            }
+        }
+    }
+    Err(format!("menu resource missing: {name}"))
+}
+
+fn to_cp1251(s: &str) -> Vec<u8> {
+    s.chars()
+        .map(|c| {
+            (0u16..=255)
+                .find(|&b| ht2_formats::sdte::cp1251_to_string(&[b as u8]).starts_with(c))
+                .unwrap_or(b'?' as u16) as u8
+        })
+        .collect()
+}
+
+fn draw_overlay_menu(game: &Path, mode: u32, size: (u32, u32), input: Option<&Buttons>) -> Result<Vec<u8>, String> {
+    let (w, h) = size;
+    if w == 0 || h == 0 || w > 8192 || h > 8192 {
+        return Err("unsupported menu surface size".into());
+    }
+    let bg = ht2_formats::txr::decode(&load_res_entry(game, "LOAD.RES", "m\\back_main.txr")?).map_err(|e| e.to_string())?;
+    let mut rgba = vec![0u8; w as usize * h as usize * 4];
+    for y in 0..h as usize {
+        let sy = (y * bg.height as usize) / h as usize;
+        for x in 0..w as usize {
+            let sx = (x * bg.width as usize) / w as usize;
+            let src = (sy * bg.width as usize + sx) * 4;
+            let dst = (y * w as usize + x) * 4;
+            rgba[dst..dst + 4].copy_from_slice(&bg.rgba[src..src + 4]);
+            if mode == MODE_PAUSE {
+                // Darken backdrop slightly for pause overlay readability
+                rgba[dst] = (rgba[dst] as u16 * 3 / 5) as u8;
+                rgba[dst + 1] = (rgba[dst + 1] as u16 * 3 / 5) as u8;
+                rgba[dst + 2] = (rgba[dst + 2] as u16 * 3 / 5) as u8;
+            }
+        }
+    }
+    let data = std::fs::read(game.join("MENU.FON")).map_err(|e| e.to_string())?;
+    let font = ht2_formats::font::Font::parse(&data).map_err(|e| e.to_string())?;
+    let title = if mode == MODE_PAUSE { "ПАУЗА" } else { "ГЛАВНОЕ МЕНЮ" };
+    let labels: &[&str] = if mode == MODE_PAUSE {
+        &["ПРОДОЛЖИТЬ", "НАЧАТЬ СНАЧАЛА", "ГЛАВНОЕ МЕНЮ", "ВЫХОД"]
+    } else {
+        &["НОВАЯ ИГРА", "ПРОДОЛЖИТЬ", "ВЫХОД"]
+    };
+    let rects = button_rects(game, mode, 16, size)?;
+    let selected = input.map_or(0, |b| b.selected);
+    let draw_text = |rgba: &mut [u8], text: &str, cx: i32, y: i32, color: [u8; 4]| {
+        let bytes = to_cp1251(text);
+        let tw = font.text_width(&bytes, true) as i32;
+        let mask = font.draw_mask((w as u16, h as u16), (cx - tw / 2, y), tw + 2, &bytes, true);
+        for (px, m) in rgba.chunks_exact_mut(4).zip(mask) {
+            if m != 0 {
+                px.copy_from_slice(&color);
+            }
+        }
+    };
+    let cx = w as i32 / 2;
+    let title_y = rects[0].1 - 54;
+    // Panel behind menu buttons
+    let (px0, py0, px1, py1) = ((cx - 210).max(0) as usize, (title_y - 20).max(0) as usize, (cx + 210).min(w as i32) as usize, (rects.last().unwrap().3 + 22).min(h as i32) as usize);
+    for y in py0..py1 {
+        for x in px0..px1 {
+            let d = (y * w as usize + x) * 4;
+            let border = y == py0 || y + 1 == py1 || x == px0 || x + 1 == px1;
+            if border {
+                rgba[d..d + 4].copy_from_slice(&[220, 180, 70, 255]);
+            } else {
+                rgba[d] = rgba[d] / 3;
+                rgba[d + 1] = rgba[d + 1] / 3;
+                rgba[d + 2] = rgba[d + 2] / 3;
+            }
+        }
+    }
+    draw_text(&mut rgba, title, cx, title_y, [255, 215, 80, 255]);
+    for (i, (&label, &(x0, y0, x1, y1))) in labels.iter().zip(&rects).enumerate() {
+        let active = i == selected;
+        for y in (y0.max(0) as usize)..(y1.min(h as i32) as usize) {
+            for x in (x0.max(0) as usize)..(x1.min(w as i32) as usize) {
+                let d = (y * w as usize + x) * 4;
+                if active {
+                    rgba[d] = rgba[d].saturating_add(40);
+                    rgba[d + 1] = rgba[d + 1].saturating_add(70);
+                    rgba[d + 2] = rgba[d + 2].saturating_add(20);
+                }
+            }
+        }
+        let color = if active { [80, 255, 80, 255] } else { [235, 235, 235, 255] };
+        draw_text(&mut rgba, label, cx, y0 + 10, color);
+    }
+    Ok(rgba)
+}
+
 pub fn screen_input(game: &Path, mode: u32, family: u32, size: (u32, u32),
     world: Option<&ht2_sim::world::World>, input: Option<&Buttons>) -> Result<Vec<u8>, String> {
+    if mode == MODE_MAIN || mode == MODE_PAUSE {
+        return draw_overlay_menu(game, mode, size, input);
+    }
     let t = background(game, mode, family)?;
     let (w, h) = size;
     if w == 0 || h == 0 || w > 8192 || h > 8192 { return Err("unsupported menu surface size".into()); }
@@ -302,20 +444,35 @@ mod tests {
         let rects=[(0,0,20,20),(30,0,50,20),(60,0,80,20)];
         let mut b=Buttons::default();
         b.cursor=Some((40,10));
-        b.event(&rects,0x202);
+        b.event(2,&rects,0x202);
         assert_eq!(b.action,None);
-        b.event(&rects,0x201);
+        b.event(2,&rects,0x201);
         assert_eq!(b.bits[1]&2,2);
         b.cursor=Some((90,10));
-        b.event(&rects,0x200);
+        b.event(2,&rects,0x200);
         assert_eq!(b.bits[1]&2,0);
-        b.event(&rects,0x202);
+        b.event(2,&rects,0x202);
         assert_eq!(b.action,None);
         b.cursor=Some((40,10));
-        b.event(&rects,0x201);
-        b.event(&rects,0x202);
+        b.event(2,&rects,0x201);
+        b.event(2,&rects,0x202);
         assert_eq!(b.action,Some(0xac));
         assert_eq!(b.captured,None);
+    }
+    #[test]
+    fn keyboard_nav_pause_and_main_menu() {
+        let mut b = Buttons::default();
+        b.key(MODE_PAUSE, 4, 1);
+        assert_eq!(b.selected, 1);
+        b.key(MODE_PAUSE, 4, 0);
+        assert_eq!(b.action.take(), Some(0xa8));
+        b.key(MODE_PAUSE, 4, 2);
+        assert_eq!(b.action.take(), Some(0xac));
+        let mut m = Buttons::default();
+        m.key(MODE_MAIN, 3, -1);
+        assert_eq!(m.selected, 2);
+        m.key(MODE_MAIN, 3, 0);
+        assert_eq!(m.action.take(), Some(0xa4));
     }
     #[test]
     fn button_mouse_matches_original() {

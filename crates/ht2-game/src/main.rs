@@ -349,7 +349,7 @@ fn hud(v: &Vehicle, size: (u32, u32), cab: bool) -> Vec<ht2_render::hud::Rect> {
     for (i, l) in lines.iter().enumerate() {
         text(&mut out, l, px + 10.0 * k, py + 42.0 * k + i as f32 * 15.0 * k, 2.0 * k * 0.5 + k * 0.5, white);
     }
-    let keys = format!("W/S GAS/BRAKE  A/D STEER  C {}  R RESTART  ESC EXIT", if cab { "CHASE VIEW" } else { "CAB VIEW" });
+    let keys = format!("W/S GAS/BRAKE  A/D STEER  C {}  R RESTART  ESC MENU", if cab { "CHASE VIEW" } else { "CAB VIEW" });
     out.push(Rect { x: 8.0 * k, y: 8.0 * k, w: text_width(&keys, k) + 12.0 * k, h: 7.0 * k + 12.0 * k, color: [0.0, 0.0, 0.0, 0.45] });
     text(&mut out, &keys, 14.0 * k, 14.0 * k, k, white);
     out
@@ -819,7 +819,7 @@ impl ApplicationHandler for App {
                     g.game.menu_buttons.cursor=Some((position.x as i32,position.y as i32));
                     let mode=g.game.menu_mode.unwrap();
                     if let Ok(rects)=menu::button_rects(&g.game.world.game_dir,mode,16,(g.config.width,g.config.height)) {
-                        g.game.menu_buttons.event(&rects,0x200);
+                        g.game.menu_buttons.event(mode,&rects,0x200);
                         g.game.shown_menu=None;
                     }
                 }
@@ -828,33 +828,75 @@ impl ApplicationHandler for App {
                 if let Some(g) = self.gfx.as_mut().filter(|g|g.game.menu_mode.is_some()) {
                     let mode=g.game.menu_mode.unwrap();
                     if let Ok(rects)=menu::button_rects(&g.game.world.game_dir,mode,16,(g.config.width,g.config.height)) {
-                        g.game.menu_buttons.event(&rects,if state.is_pressed(){0x201}else{0x202});
+                        g.game.menu_buttons.event(mode,&rects,if state.is_pressed(){0x201}else{0x202});
                         g.game.shown_menu=None;
                         if let Some(action)=g.game.menu_buttons.action.take() {
-                            if action==0xac {
-                                // 0x51fd70: continue closes the end screen and resumes
-                                // the existing world; it does not create a new game.
-                                g.game.menu_mode=None;
-                                g.game.shown_menu=None;
-                                g.game.renderer.clear_movie();
-                                g.game.menu_buttons=Default::default();
-                                self.keys.clear();
-                            } else if action==0xa8 {
-                                // 0x51fd70: restart resets the session state and respawns
-                                // the player vehicle in a fresh AI world.
-                                g.game.restart_game();
-                                self.keys.clear();
-                            } else {
-                                g.game.menu_buttons.action=Some(action);
-                                eprintln!("menu action {action:#x}: original transition not yet ported");
+                            match action {
+                                0xac => {
+                                    g.game.menu_mode=None;
+                                    g.game.shown_menu=None;
+                                    g.game.renderer.clear_movie();
+                                    g.game.menu_buttons=Default::default();
+                                    self.keys.clear();
+                                }
+                                0xa8 => {
+                                    g.game.restart_game();
+                                    self.keys.clear();
+                                }
+                                0xa3 => {
+                                    g.game.menu_mode=Some(menu::MODE_MAIN);
+                                    g.game.shown_menu=None;
+                                    g.game.menu_buttons=Default::default();
+                                    self.keys.clear();
+                                }
+                                0xa4 => el.exit(),
+                                _ => {
+                                    g.game.menu_buttons.action=Some(action);
+                                    eprintln!("menu action {action:#x}: original transition not yet ported");
+                                }
                             }
                         }
                     }
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
-                if self.gfx.as_ref().is_some_and(|g|g.game.menu_mode.is_some()) {
+                if let Some(g) = self.gfx.as_mut().filter(|g|g.game.menu_mode.is_some()) {
                     self.keys.clear();
+                    if event.state.is_pressed() {
+                        if let PhysicalKey::Code(code) = event.physical_key {
+                            let mode = g.game.menu_mode.unwrap();
+                            let count = menu::button_rects(&g.game.world.game_dir, mode, 16, (g.config.width, g.config.height)).map_or(0, |r| r.len());
+                            let dir = match code {
+                                KeyCode::ArrowUp | KeyCode::KeyW => Some(-1),
+                                KeyCode::ArrowDown | KeyCode::KeyS => Some(1),
+                                KeyCode::Enter | KeyCode::Space => Some(0),
+                                KeyCode::Escape => Some(2),
+                                _ => None,
+                            };
+                            if let Some(d) = dir {
+                                g.game.menu_buttons.key(mode, count, d);
+                                g.game.shown_menu = None;
+                                if let Some(action) = g.game.menu_buttons.action.take() {
+                                    match action {
+                                        0xac => {
+                                            g.game.menu_mode = None;
+                                            g.game.shown_menu = None;
+                                            g.game.renderer.clear_movie();
+                                            g.game.menu_buttons = Default::default();
+                                        }
+                                        0xa8 => g.game.restart_game(),
+                                        0xa3 => {
+                                            g.game.menu_mode = Some(menu::MODE_MAIN);
+                                            g.game.shown_menu = None;
+                                            g.game.menu_buttons = Default::default();
+                                        }
+                                        0xa4 => el.exit(),
+                                        _ => g.game.menu_buttons.action = Some(action),
+                                    }
+                                }
+                            }
+                        }
+                    }
                     return;
                 }
                 if event.state.is_pressed() {
@@ -870,7 +912,12 @@ impl ApplicationHandler for App {
                     if event.state.is_pressed() {
                         self.keys.insert(code);
                         if code == KeyCode::Escape {
-                            el.exit();
+                            if let Some(g) = self.gfx.as_mut() {
+                                g.game.menu_mode = Some(menu::MODE_PAUSE);
+                                g.game.shown_menu = None;
+                                g.game.menu_buttons = Default::default();
+                                self.keys.clear();
+                            }
                         }
                         if code == KeyCode::KeyC {
                             self.cab = !self.cab;
