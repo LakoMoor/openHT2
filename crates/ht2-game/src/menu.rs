@@ -10,7 +10,7 @@ pub const MODE_ORDERS: u32 = 102;
 pub struct Buttons {
     pub cursor: Option<(i32,i32)>,
     pub captured: Option<usize>,
-    pub bits: [u32;6],
+    pub bits: [u32;8],
     pub selected: usize,
     /// Routed actions awaiting their original menu transition implementation.
     pub action: Option<u32>,
@@ -19,7 +19,7 @@ impl Buttons {
     fn ids_for(mode: u32, len: usize) -> &'static [u32] {
         match mode {
             MODE_PAUSE => &[0xac, 0x110, 0x111, 0xa8, 0xa3, 0xa4],
-            MODE_MAIN => &[0xa8, 0xac, 0xa4],
+            MODE_MAIN => &[0xac, 0xa8, 0x111, 0xac, 0xac, 0xac, 0xac, 0xa4],
             MODE_ORDERS => &[0x100, 0x101, 0x102, 0x103, 0x104, 0xac],
             _ if len == 3 => &[0xa8, 0xac, 0xa3],
             _ => &[0xa8, 0xa3],
@@ -62,9 +62,35 @@ impl Buttons {
     }
 }
 
+/// Original 800x600 button placements around the Hard Truck 2 logo in `m\back_main.txr`.
+const MAIN_MASK_BUTTONS: [(&str, i32, i32); 8] = [
+    ("m\\singl", 68, 52),
+    ("m\\multi", 26, 186),
+    ("m\\chang", 26, 322),
+    ("m\\recor", 68, 456),
+    ("m\\contr", 608, 52),
+    ("m\\graph", 648, 186),
+    ("m\\demo", 648, 322),
+    ("m\\exit", 608, 456),
+];
+
 pub fn button_rects(game: &Path, mode: u32, family: u32, size: (u32,u32)) -> Result<Vec<(i32,i32,i32,i32)>,String> {
-    if mode == MODE_MAIN || mode == MODE_PAUSE || mode == MODE_ORDERS {
-        let count = match mode { MODE_PAUSE | MODE_ORDERS => 6, _ => 3 };
+    if mode == MODE_MAIN {
+        let sx = size.0 as f32 / 800.0;
+        let sy = size.1 as f32 / 600.0;
+        return Ok(MAIN_MASK_BUTTONS
+            .iter()
+            .map(|&(_, x, y)| {
+                let x0 = (x as f32 * sx) as i32;
+                let y0 = (y as f32 * sy) as i32;
+                let x1 = ((x + 125) as f32 * sx) as i32;
+                let y1 = ((y + 125) as f32 * sy) as i32;
+                (x0, y0, x1, y1)
+            })
+            .collect());
+    }
+    if mode == MODE_PAUSE || mode == MODE_ORDERS {
+        let count = 6usize;
         let half_w = if mode == MODE_ORDERS { 270 } else { 170 };
         let cx = size.0 as i32 / 2;
         let top = size.1 as i32 / 2 - (count as i32 * 44) / 2 + 20;
@@ -258,6 +284,25 @@ fn to_cp1251(s: &str) -> Vec<u8> {
         .collect()
 }
 
+fn blit_rgba_scaled(dst: &mut [u8], dst_size: (u32, u32), src: &[u8], src_size: (u16, u16), rect: (i32, i32, i32, i32)) {
+    let (dw, dh) = (dst_size.0 as i32, dst_size.1 as i32);
+    let (sw, sh) = (src_size.0 as usize, src_size.1 as usize);
+    let rw = (rect.2 - rect.0).max(1);
+    let rh = (rect.3 - rect.1).max(1);
+    for y in rect.1.max(0)..rect.3.min(dh) {
+        let sy = ((y - rect.1) as usize * sh) / rh as usize;
+        for x in rect.0.max(0)..rect.2.min(dw) {
+            let sx = ((x - rect.0) as usize * sw) / rw as usize;
+            let si = (sy * sw + sx) * 4;
+            if src[si + 3] == 0 {
+                continue;
+            }
+            let di = (y as usize * dst_size.0 as usize + x as usize) * 4;
+            dst[di..di + 4].copy_from_slice(&src[si..si + 4]);
+        }
+    }
+}
+
 fn draw_overlay_menu(game: &Path, mode: u32, size: (u32, u32), world: Option<&ht2_sim::world::World>, input: Option<&Buttons>) -> Result<Vec<u8>, String> {
     let (w, h) = size;
     if w == 0 || h == 0 || w > 8192 || h > 8192 {
@@ -276,6 +321,31 @@ fn draw_overlay_menu(game: &Path, mode: u32, size: (u32, u32), world: Option<&ht
                 rgba[dst] = (rgba[dst] as u16 * 3 / 5) as u8;
                 rgba[dst + 1] = (rgba[dst + 1] as u16 * 3 / 5) as u8;
                 rgba[dst + 2] = (rgba[dst + 2] as u16 * 3 / 5) as u8;
+            }
+        }
+    }
+    let rects = button_rects(game, mode, 16, size)?;
+    let selected = input.map_or(0, |b| b.selected);
+    if mode == MODE_MAIN {
+        for (i, (&(prefix, _, _), &rect)) in MAIN_MASK_BUTTONS.iter().zip(&rects).enumerate() {
+            let pressed = input.is_some_and(|b| b.bits[i] & 2 != 0);
+            let suffix = if pressed { "_ap.msk" } else if i == selected { "_a.msk" } else { "_p.msk" };
+            let name = format!("{prefix}{suffix}");
+            if let Ok(raw) = load_res_entry(game, "LOAD.RES", &name) {
+                if let Ok((mw, mh, mrgba)) = ht2_formats::msk::Mask::parse_rgba(&raw, 16) {
+                    blit_rgba_scaled(&mut rgba, size, &mrgba, (mw, mh), rect);
+                }
+            }
+        }
+        return Ok(rgba);
+    }
+    if mode == MODE_PAUSE {
+        if let Ok(raw) = resource(game, 16, "m16\\pause.msk") {
+            if let Ok((mw, mh, mrgba)) = ht2_formats::msk::Mask::parse_rgba(&raw, 16) {
+                let bh = ((mh as f32) * (w as f32 / 1024.0)).round() as i32;
+                let bw = w as i32;
+                let by = (rects[0].1 - bh - 26).max(16);
+                blit_rgba_scaled(&mut rgba, size, &mrgba, (mw, mh), (0, by, bw, by + bh));
             }
         }
     }
@@ -311,8 +381,6 @@ fn draw_overlay_menu(game: &Path, mode: u32, size: (u32, u32), world: Option<&ht
         }
         _ => vec!["НОВАЯ ИГРА".into(), "ПРОДОЛЖИТЬ".into(), "ВЫХОД".into()],
     };
-    let rects = button_rects(game, mode, 16, size)?;
-    let selected = input.map_or(0, |b| b.selected);
     let draw_text = |rgba: &mut [u8], text: &str, cx: i32, y: i32, color: [u8; 4]| {
         let bytes = to_cp1251(text);
         let tw = font.text_width(&bytes, true) as i32;
@@ -499,9 +567,9 @@ mod tests {
         b.key(MODE_PAUSE, 6, 2);
         assert_eq!(b.action.take(), Some(0xac));
         let mut m = Buttons::default();
-        m.key(MODE_MAIN, 3, -1);
-        assert_eq!(m.selected, 2);
-        m.key(MODE_MAIN, 3, 0);
+        m.key(MODE_MAIN, 8, -1);
+        assert_eq!(m.selected, 7);
+        m.key(MODE_MAIN, 8, 0);
         assert_eq!(m.action.take(), Some(0xa4));
     }
     #[test]
