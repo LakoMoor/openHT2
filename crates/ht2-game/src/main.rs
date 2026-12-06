@@ -735,6 +735,44 @@ impl Game {
             _pad: 0.0,
         });
     }
+    fn quicksave_path() -> PathBuf {
+        PathBuf::from("openht2_quicksave.pl1")
+    }
+    fn save_quicksave(&self) -> Result<(), String> {
+        let base = fs::read(self.world.game_dir.join("ВОДИТЕЛЬ.pl1"))
+            .ok()
+            .and_then(|b| ht2_formats::save::PlayerProfile::parse(&b).ok())
+            .unwrap_or_else(ht2_formats::save::PlayerProfile::new_default);
+        let snap = self.world.vehicle.export_snapshot(self.day_hour);
+        let bytes = base.with_snapshot(&snap);
+        let path = Self::quicksave_path();
+        fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        println!("saved game to {} (cash ${:.0}, odo {:.2} km)", path.display(), snap.money, snap.odometer_m * 0.001);
+        Ok(())
+    }
+    fn load_quicksave(&mut self) -> Result<(), String> {
+        let path = Self::quicksave_path();
+        let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let prof = ht2_formats::save::PlayerProfile::parse(&bytes).map_err(|e| e.to_string())?;
+        let snap = prof.snapshot().ok_or_else(|| "quicksave has no openht2_state stream".to_string())?;
+        let p = Vec3::from_array(snap.pos);
+        self.world.vehicle = self.world.vehicle.respawned(p, snap.heading, &self.world.ground);
+        let map_dir = self.world.game_dir.join("ENV");
+        if map_dir.join("GAME.CNF").is_file() {
+            let start = self.world.ground.roads.nearest([p.x as f64, p.y as f64, p.z as f64]).map(ht2_sim::road::Spot::Road);
+            let ai_world = ht2_sim::world::World::new_game(&self.world.game_dir, &map_dir, self.world.ground.roads.clone(), 1.0, start);
+            self.world.vehicle.set_ai_world(ai_world, 12, &self.world.models.all_nodes());
+        }
+        self.world.vehicle.apply_snapshot(&snap);
+        self.day_hour = snap.day_hour;
+        self.update_sky(0.0);
+        self.menu_mode = None;
+        self.shown_menu = None;
+        self.renderer.clear_movie();
+        self.menu_buttons = Default::default();
+        println!("loaded game from {} (cash ${:.0}, odo {:.2} km)", path.display(), snap.money, snap.odometer_m * 0.001);
+        Ok(())
+    }
     fn restart_game(&mut self) {
         self.menu_mode = None;
         self.shown_menu = None;
@@ -993,10 +1031,25 @@ impl ApplicationHandler for App {
                                     g.game.menu_buttons=Default::default();
                                     self.keys.clear();
                                 }
+                                0x110 => {
+                                    if let Err(e) = g.game.save_quicksave() { eprintln!("save failed: {e}"); }
+                                    g.game.menu_mode = None;
+                                    g.game.shown_menu = None;
+                                    g.game.renderer.clear_movie();
+                                    g.game.menu_buttons = Default::default();
+                                    self.keys.clear();
+                                }
+                                0x111 => {
+                                    if let Err(e) = g.game.load_quicksave() { eprintln!("load failed: {e}"); }
+                                    self.keys.clear();
+                                }
                                 0x100..=0x104 => {
                                     let idx = (action - 0x100) as usize;
                                     if let Some(off) = g.game.world.vehicle.available_orders().get(idx) {
-                                        g.game.world.vehicle.accept_order(off.town, off.node);
+                                        if g.game.world.vehicle.accept_order(off.town, off.node) {
+                                            #[cfg(windows)]
+                                            if let Some(sfx) = &mut g.game.order_sfx { let _ = sfx.trigger(); }
+                                        }
                                     }
                                     g.game.menu_mode = None;
                                     g.game.shown_menu = None;
@@ -1045,10 +1098,25 @@ impl ApplicationHandler for App {
                                             g.game.shown_menu = None;
                                             g.game.menu_buttons = Default::default();
                                         }
-                                        0x100..=0x104 => {
+                                        0x110 => {
+                                    if let Err(e) = g.game.save_quicksave() { eprintln!("save failed: {e}"); }
+                                    g.game.menu_mode = None;
+                                    g.game.shown_menu = None;
+                                    g.game.renderer.clear_movie();
+                                    g.game.menu_buttons = Default::default();
+                                    self.keys.clear();
+                                }
+                                0x111 => {
+                                    if let Err(e) = g.game.load_quicksave() { eprintln!("load failed: {e}"); }
+                                    self.keys.clear();
+                                }
+                                0x100..=0x104 => {
                                     let idx = (action - 0x100) as usize;
                                     if let Some(off) = g.game.world.vehicle.available_orders().get(idx) {
-                                        g.game.world.vehicle.accept_order(off.town, off.node);
+                                        if g.game.world.vehicle.accept_order(off.town, off.node) {
+                                            #[cfg(windows)]
+                                            if let Some(sfx) = &mut g.game.order_sfx { let _ = sfx.trigger(); }
+                                        }
                                     }
                                     g.game.menu_mode = None;
                                     g.game.shown_menu = None;
@@ -1110,6 +1178,16 @@ impl ApplicationHandler for App {
                                     #[cfg(windows)]
                                     if let Some(sfx) = &mut g.game.refuel_sfx { let _ = sfx.trigger(); }
                                 }
+                            }
+                        }
+                        if code == KeyCode::F5 {
+                            if let Some(g) = self.gfx.as_mut() {
+                                if let Err(e) = g.game.save_quicksave() { eprintln!("save failed: {e}"); }
+                            }
+                        }
+                        if code == KeyCode::F9 {
+                            if let Some(g) = self.gfx.as_mut() {
+                                if let Err(e) = g.game.load_quicksave() { eprintln!("load failed: {e}"); }
                             }
                         }
                         if code == KeyCode::F6 {

@@ -421,6 +421,84 @@ impl PlayerProfile {
         }
         c.encode()
     }
+
+    /// Create a minimal fresh `.pl1` profile container (version 4).
+    pub fn new_default() -> Self {
+        let container = CompoundFile {
+            sector_size: 512,
+            mini_sector_size: 64,
+            entries: vec![
+                Entry { index: 0, name: "Root Entry".into(), kind: EntryKind::Root, data: Vec::new() },
+                Entry { index: 1, name: "ver".into(), kind: EntryKind::Stream, data: 4u32.to_le_bytes().to_vec() },
+                Entry { index: 2, name: "settings".into(), kind: EntryKind::Stream, data: [5u32, 0].iter().flat_map(|v| v.to_le_bytes()).collect() },
+                Entry { index: 3, name: "listofgames".into(), kind: EntryKind::Storage, data: Vec::new() },
+            ],
+        };
+        PlayerProfile { container, version: Some(4), settings: Some([5, 0]), devices: Vec::new() }
+    }
+
+    /// Read the `openht2_state` snapshot stream stored inside this `.pl1` container, if present.
+    pub fn snapshot(&self) -> Option<GameSnapshot> {
+        self.container.stream("openht2_state").and_then(GameSnapshot::decode_bytes)
+    }
+
+    /// Return encoded `.pl1` bytes containing all existing streams plus the updated `openht2_state` stream.
+    pub fn with_snapshot(&self, snap: &GameSnapshot) -> Vec<u8> {
+        let mut copy = self.clone();
+        copy.container.set_stream("openht2_state", snap.encode_bytes());
+        copy.encode()
+    }
+}
+
+/// Compact runtime state snapshot stored as `openht2_state` inside a `.pl1` CFBF container.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GameSnapshot {
+    pub money: f64,
+    pub odometer_m: f64,
+    pub day_hour: f32,
+    pub pos: [f32; 3],
+    pub heading: f32,
+    pub fuel_t: f32,
+}
+
+const SNAP_MAGIC: [u8; 4] = *b"HT2S";
+const SNAP_VER: u32 = 1;
+
+impl GameSnapshot {
+    pub fn encode_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(48);
+        out.extend_from_slice(&SNAP_MAGIC);
+        out.extend_from_slice(&SNAP_VER.to_le_bytes());
+        out.extend_from_slice(&self.money.to_le_bytes());
+        out.extend_from_slice(&self.odometer_m.to_le_bytes());
+        out.extend_from_slice(&self.day_hour.to_le_bytes());
+        for c in self.pos {
+            out.extend_from_slice(&c.to_le_bytes());
+        }
+        out.extend_from_slice(&self.heading.to_le_bytes());
+        out.extend_from_slice(&self.fuel_t.to_le_bytes());
+        out
+    }
+
+    pub fn decode_bytes(b: &[u8]) -> Option<Self> {
+        if b.len() < 48 || b[..4] != SNAP_MAGIC {
+            return None;
+        }
+        let ver = u32::from_le_bytes(b[4..8].try_into().ok()?);
+        if ver != SNAP_VER {
+            return None;
+        }
+        let f64_at = |o: usize| Some(f64::from_le_bytes(b[o..o + 8].try_into().ok()?));
+        let f32_at = |o: usize| Some(f32::from_le_bytes(b[o..o + 4].try_into().ok()?));
+        Some(GameSnapshot {
+            money: f64_at(8)?,
+            odometer_m: f64_at(16)?,
+            day_hour: f32_at(24)?,
+            pos: [f32_at(28)?, f32_at(32)?, f32_at(36)?],
+            heading: f32_at(40)?,
+            fuel_t: f32_at(44)?,
+        })
+    }
 }
 
 /// Build a minimal valid CFBF container in memory (for tests).
@@ -516,6 +594,23 @@ mod tests {
         assert_eq!(decoded.stream("settings"), Some(&[5, 0, 0, 0, 1, 0, 0, 0][..]));
         assert_eq!(decoded.stream("big_blob"), Some(large.as_slice()));
         assert!(decoded.entries.iter().any(|e| e.kind == EntryKind::Storage && e.name == "listofgames"));
+    }
+
+    #[test]
+    fn roundtrips_game_snapshot_inside_pl1() {
+        let base = PlayerProfile::new_default();
+        let snap = GameSnapshot {
+            money: 54321.5,
+            odometer_m: 12345.6,
+            day_hour: 19.5,
+            pos: [-3012.0, -4629.0, 21.0],
+            heading: -2.45,
+            fuel_t: 0.72,
+        };
+        let bytes = base.with_snapshot(&snap);
+        let parsed = PlayerProfile::parse(&bytes).unwrap();
+        assert_eq!(parsed.version, Some(4));
+        assert_eq!(parsed.snapshot(), Some(snap));
     }
 
     #[test]

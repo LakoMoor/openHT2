@@ -223,6 +223,28 @@ impl Vehicle {
         self.sim.as_mut()?.repair()
     }
 
+    pub fn export_snapshot(&self, day_hour: f32) -> ht2_formats::save::GameSnapshot {
+        if let Some(s) = &self.sim {
+            s.export_snapshot(day_hour, self.pos, self.heading)
+        } else {
+            ht2_formats::save::GameSnapshot {
+                money: 40000.0,
+                odometer_m: 0.0,
+                day_hour,
+                pos: self.pos.to_array(),
+                heading: self.heading,
+                fuel_t: 1.0,
+            }
+        }
+    }
+
+    pub fn apply_snapshot(&mut self, snap: &ht2_formats::save::GameSnapshot) {
+        if let Some(s) = self.sim.as_mut() {
+            s.apply_snapshot(snap);
+            self.fuel = s.fuel();
+        }
+    }
+
     /// Copy the state of the ported vehicle into the fields the rest of the game reads.
     fn sync(&mut self) {
         let Some(s) = &self.sim else { return };

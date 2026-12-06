@@ -18,7 +18,7 @@ pub struct Buttons {
 impl Buttons {
     fn ids_for(mode: u32, len: usize) -> &'static [u32] {
         match mode {
-            MODE_PAUSE => &[0xac, 0xa8, 0xa3, 0xa4],
+            MODE_PAUSE => &[0xac, 0x110, 0x111, 0xa8, 0xa3, 0xa4],
             MODE_MAIN => &[0xa8, 0xac, 0xa4],
             MODE_ORDERS => &[0x100, 0x101, 0x102, 0x103, 0x104, 0xac],
             _ if len == 3 => &[0xa8, 0xac, 0xa3],
@@ -64,7 +64,7 @@ impl Buttons {
 
 pub fn button_rects(game: &Path, mode: u32, family: u32, size: (u32,u32)) -> Result<Vec<(i32,i32,i32,i32)>,String> {
     if mode == MODE_MAIN || mode == MODE_PAUSE || mode == MODE_ORDERS {
-        let count = match mode { MODE_PAUSE => 4, MODE_ORDERS => 6, _ => 3 };
+        let count = match mode { MODE_PAUSE | MODE_ORDERS => 6, _ => 3 };
         let half_w = if mode == MODE_ORDERS { 270 } else { 170 };
         let cx = size.0 as i32 / 2;
         let top = size.1 as i32 / 2 - (count as i32 * 44) / 2 + 20;
@@ -287,7 +287,7 @@ fn draw_overlay_menu(game: &Path, mode: u32, size: (u32, u32), world: Option<&ht
         _ => "ГЛАВНОЕ МЕНЮ",
     };
     let mut labels: Vec<String> = match mode {
-        MODE_PAUSE => vec!["ПРОДОЛЖИТЬ".into(), "НАЧАТЬ СНАЧАЛА".into(), "ГЛАВНОЕ МЕНЮ".into(), "ВЫХОД".into()],
+        MODE_PAUSE => vec!["ПРОДОЛЖИТЬ".into(), "СОХРАНИТЬ (F5)".into(), "ЗАГРУЗИТЬ (F9)".into(), "НАЧАТЬ СНАЧАЛА".into(), "ГЛАВНОЕ МЕНЮ".into(), "ВЫХОД".into()],
         MODE_ORDERS => {
             let mut v = Vec::new();
             if let Some(world) = world {
@@ -489,11 +489,14 @@ mod tests {
     #[test]
     fn keyboard_nav_pause_and_main_menu() {
         let mut b = Buttons::default();
-        b.key(MODE_PAUSE, 4, 1);
+        b.key(MODE_PAUSE, 6, 1);
         assert_eq!(b.selected, 1);
-        b.key(MODE_PAUSE, 4, 0);
-        assert_eq!(b.action.take(), Some(0xa8));
-        b.key(MODE_PAUSE, 4, 2);
+        b.key(MODE_PAUSE, 6, 0);
+        assert_eq!(b.action.take(), Some(0x110)); // Save (F5)
+        b.key(MODE_PAUSE, 6, 1);
+        b.key(MODE_PAUSE, 6, 0);
+        assert_eq!(b.action.take(), Some(0x111)); // Load (F9)
+        b.key(MODE_PAUSE, 6, 2);
         assert_eq!(b.action.take(), Some(0xac));
         let mut m = Buttons::default();
         m.key(MODE_MAIN, 3, -1);

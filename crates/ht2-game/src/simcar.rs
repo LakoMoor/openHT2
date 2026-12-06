@@ -648,13 +648,35 @@ impl SimCar {
         delivered
     }
 
-    #[allow(dead_code)]
     pub fn fuel_fraction(&self) -> f32 {
         self.m.f32(CAR + 0x3ef0 + 0x24)
     }
 
     pub fn set_fuel_fraction(&mut self, t: f32) {
         self.m.set_f32(CAR + 0x3ef0 + 0x24, t.clamp(0.0, 1.0));
+    }
+
+    pub fn export_snapshot(&self, day_hour: f32, pos: Vec3, heading: f32) -> ht2_formats::save::GameSnapshot {
+        let money = self.hud_info().map_or(40000.0, |i| i.money);
+        ht2_formats::save::GameSnapshot {
+            money,
+            odometer_m: self.odometer_m,
+            day_hour,
+            pos: pos.to_array(),
+            heading,
+            fuel_t: self.fuel_fraction(),
+        }
+    }
+
+    pub fn apply_snapshot(&mut self, snap: &ht2_formats::save::GameSnapshot) {
+        self.odometer_m = snap.odometer_m;
+        self.set_fuel_fraction(snap.fuel_t);
+        if let Some(w) = self.ai_world.as_mut() {
+            if let Some(human) = w.players.iter().position(|p| p.kind == 1) {
+                w.players[human].money = snap.money;
+                w.update_rating();
+            }
+        }
     }
 
     /// Top up the fuel tank (`CAR + 0x3ef0`) to 100%, charging `$2/L` from the player's `World` balance.
