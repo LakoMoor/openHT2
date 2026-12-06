@@ -188,6 +188,37 @@ mod mode_integration_tests {
         assert!(t_pos1.is_finite() && t_vel.is_finite());
         assert!((t_pos1 - t_pos0).length() > 0.01 || t_vel.length() > 0.1, "expected impulse/separation on traffic car");
     }
+
+    #[test]
+    #[ignore = "requires HT2_GAME installed game data"]
+    fn police_traffic_triggers_cabin_radar_detector() {
+        let game = std::path::PathBuf::from(std::env::var("HT2_GAME").expect("HT2_GAME"));
+        let world = crate::load_world(&game, "ENV", None).unwrap();
+        let net = &world.ground.roads;
+        let params = &world.truck.params;
+        let data = std::fs::read(game.join("vehicle.tech")).unwrap();
+        let start = world.spawn.0 + Vec3::Z * world.spawn.2;
+        let mut car = SimCar::new(&data, params.record, &params.wheel_nodes, &params.add_nodes, &world.ground, start, world.spawn.1).unwrap();
+        car.m.set_u32(CAR + 0x5400, 1); // equip radar detector
+        let place = net.nearest([start.x as f64, start.y as f64, start.z as f64]).unwrap();
+        let ai_world = ht2_sim::world::World::new_game(&game, &game.join("ENV"), net.clone(), 1.0, Some(ht2_sim::road::Spot::Road(place)));
+        let cop_idx = ai_world.players.iter().position(|p| p.kind == 5).expect("ENV has police players");
+        car.set_ai_world(ai_world, 1, &[]);
+        let pcar = car.traffic[0].0;
+        let fwd = car.body().y_axis.truncate().normalize();
+        let cop_pos = car.pos() + fwd * 30.0;
+        let (c, s) = (world.spawn.1.cos(), world.spawn.1.sin());
+        let mat = [c, s, 0.0, -s, c, 0.0, 0.0, 0.0, 1.0, cop_pos.x, cop_pos.y, cop_pos.z + 0.5];
+        let room = car.room();
+        let vid = car.vid;
+        with_world(&world.ground, car.rooms, |w| ctor::fn_004ebd00(&mut car.m, w, pcar, room, mat, vid));
+        car.slot_player[0] = Some(cop_idx);
+        globals::install_clock(&mut car.m, CLOCK, 0.0, 1.0 / 60.0);
+        car.update_police_radar();
+        car.update_radar_panel();
+        assert!(car.radar_lamp() > 0, "expected police within 30 m to light cabin radar lamp");
+        assert!(car.radar_sound().is_some(), "expected police within 30 m to trigger radar sound");
+    }
 }
 
 use crate::ground::Ground;
@@ -265,6 +296,9 @@ pub struct SimCar {
     records: HashMap<String, i32>,
     /// Number of vehicle-to-vehicle contact resolutions performed through `contact_pair` (`0x581990`).
     vehicle_contacts: u64,
+    /// Accumulated player distance driven, metres (drives the 5-digit odometer).
+    odometer_m: f64,
+    last_pos: Vec3,
 }
 
 
@@ -338,7 +372,11 @@ impl SimCar {
         m.set_i16(CAR + 0x2704, 1);
         m.set_i16(CAR + 0x2706, 1);
         ht2_sim::gearbox::fn_004ff770(&mut m, CAR, 1);
-        Ok(SimCar { m, time: 0.0, radar_ticks:0, radar_lamp:0, radar_sound:None, rooms, traffic: Vec::new(), vid, autopilot: None, rng: Default::default(), ai_world: None, game_actions: Vec::new(), slot_player: Vec::new(), slot_model: Vec::new(), records: HashMap::new(), vehicle_contacts: 0 })
+        if std::env::var_os("HT2_RADAR").is_some() {
+            m.set_u32(CAR + 0x5400, 1);
+        }
+        let init_pos = Vec3::new(m.f32(CAR + 0x34), m.f32(CAR + 0x38), m.f32(CAR + 0x3c));
+        Ok(SimCar { m, time: 0.0, radar_ticks:0, radar_lamp:0, radar_sound:None, rooms, traffic: Vec::new(), vid, autopilot: None, rng: Default::default(), ai_world: None, game_actions: Vec::new(), slot_player: Vec::new(), slot_model: Vec::new(), records: HashMap::new(), vehicle_contacts: 0, odometer_m: 0.0, last_pos: init_pos })
     }
 
     /// One step of `dt` seconds with the pedals in `0..=1` and the steering keys (-1 right, 1 left).
@@ -371,6 +409,8 @@ impl SimCar {
             with_world(ground, self.rooms, |w| step::fn_004fdc80(m, w, CAR));
             self.step_traffic(ground, dt);
             self.resolve_vehicle_contacts();
+            self.update_odometer();
+            self.update_police_radar();
             self.update_radar_panel();
             return;
         }
@@ -406,7 +446,57 @@ impl SimCar {
         with_world(ground, self.rooms, |w| step::fn_004fdc80(m, w, CAR));
         self.step_traffic(ground, dt);
         self.resolve_vehicle_contacts();
+        self.update_odometer();
+        self.update_police_radar();
         self.update_radar_panel();
+    }
+
+    fn update_odometer(&mut self) {
+        let p = self.pos();
+        let d = (p - self.last_pos).length();
+        if d.is_finite() && d < 50.0 {
+            self.odometer_m += d as f64;
+        }
+        self.last_pos = p;
+    }
+
+    /// Drive `CAR+0x51d8` from active police vehicles (`kind == 5`) using the ported
+    /// `ht2_sim::instruments::police_radar_from_scene` (`0x4d13eb..0x4d1526`).
+    fn update_police_radar(&mut self) {
+        const POLICE_OBJ: u32 = 0x1e01_0000;
+        const POLICE_SUB: u32 = POLICE_OBJ + 0x10;
+        const POLICE_STOP: u32 = 0x1e01_8000;
+        const POLICE_PARTS: u32 = 0x1e01_8100;
+        let Some(world) = &self.ai_world else { return };
+        let human_pose: [f32; 12] = std::array::from_fn(|i| self.m.f32(CAR + 0x10 + 4 * i as u32));
+        let mut police_slots = Vec::new();
+        for (slot, &(pcar, _)) in self.traffic.iter().enumerate() {
+            let Some(pi) = self.slot_player.get(slot).copied().flatten() else { continue };
+            let Some(pl) = world.players.get(pi) else { continue };
+            if pl.kind == 5 {
+                police_slots.push((pcar, pl.flags));
+            }
+        }
+        for (pcar, flags) in police_slots {
+            let police_pose: [f32; 12] = std::array::from_fn(|i| self.m.f32(pcar + 0x10 + 4 * i as u32));
+            self.m.set_i32(POLICE_SUB + 0x5568, 5);
+            self.m.set_u32(POLICE_SUB + 0x5450, pcar);
+            // Condition gate `fn_00557090(POLICE_OBJ)`: healthy active police car (> 0.3)
+            self.m.set_i32(POLICE_OBJ + 0x5080, 1);
+            self.m.set_f32(POLICE_OBJ + 0x224, 1.0);
+            self.m.set_u32(POLICE_OBJ + 0x5454, POLICE_STOP);
+            self.m.set_u32(POLICE_STOP + 12, 0);
+            self.m.set_u32(POLICE_OBJ + 0x2540, POLICE_PARTS);
+            for i in 0..9u32 {
+                self.m.set_i32(POLICE_PARTS + i * 20 + 4, 0);
+                self.m.set_i32(POLICE_PARTS + i * 20 + 8, 100);
+            }
+            ht2_sim::instruments::police_radar_from_scene(&mut self.m, POLICE_SUB, CAR, flags | 0x80000, human_pose, police_pose);
+        }
+    }
+
+    pub fn odometer_km(&self) -> f64 {
+        self.odometer_m * 0.001
     }
 
     /// Resolve vehicle-to-vehicle overlaps between active bodies (player and traffic) using the

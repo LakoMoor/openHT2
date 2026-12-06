@@ -191,6 +191,10 @@ impl Vehicle {
         self.sim.is_some()
     }
 
+    pub fn odometer_km(&self) -> f64 {
+        self.sim.as_ref().map_or(0.0, SimCar::odometer_km)
+    }
+
     /// Copy the state of the ported vehicle into the fields the rest of the game reads.
     fn sync(&mut self) {
         let Some(s) = &self.sim else { return };

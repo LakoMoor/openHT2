@@ -338,9 +338,9 @@ fn hud(v: &Vehicle, size: (u32, u32), cab: bool) -> Vec<ht2_render::hud::Rect> {
     let amber = [1.0, 0.75, 0.2, 1.0];
     let gear = match v.gear { 0 => "R".to_string(), 1 => "N".to_string(), g => (g - 1).to_string() };
     let speed = format!("{:.0}", (v.speed * 3.6).abs());
-    let lines = [format!("GEAR {gear}"), format!("RPM {:.0}", v.rpm()), format!("FUEL {:.0} L", v.fuel)];
-    let pw = 150.0 * k;
-    let ph = 92.0 * k;
+    let lines = [format!("GEAR {gear}"), format!("RPM {:.0}", v.rpm()), format!("FUEL {:.0} L", v.fuel), format!("ODO {:.2} KM", v.odometer_km())];
+    let pw = 160.0 * k;
+    let ph = 108.0 * k;
     let (px, py) = (w - pw - 12.0 * k, h - ph - 12.0 * k);
     out.push(Rect { x: px, y: py, w: pw, h: ph, color: [0.0, 0.0, 0.0, 0.55] });
     let big = 4.0 * k;
