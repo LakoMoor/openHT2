@@ -20,6 +20,7 @@ pub type Vec3 = [f32; 3];
 pub struct Vertex {
     pub pos: Vec3,
     pub uv: [f32; 2],
+    pub normal: Vec3,
 }
 
 #[derive(Debug, Clone)]
@@ -27,6 +28,7 @@ pub struct PolyVert {
     /// Index into the nearest ancestor vertex list.
     pub index: u32,
     pub uv: Option<[f32; 2]>,
+    pub normal: Option<Vec3>,
 }
 
 #[derive(Debug, Clone)]
@@ -171,7 +173,7 @@ impl R<'_> {
                         uv = self.uv()?;
                         self.skip(2 * (uv_count - 1))?;
                     }
-                    vs.push(Vertex { pos: [0.0; 3], uv });
+                    vs.push(Vertex { pos: [0.0; 3], uv, normal: [0.0, 0.0, 1.0] });
                 }
                 spr.push((material, vs));
             } else {
@@ -189,10 +191,17 @@ impl R<'_> {
                             first.get_or_insert(uv);
                         }
                     }
-                    if use_normal {
-                        self.skip(if f & 1 != 0 { 3 } else { 1 })?;
-                    }
-                    verts.push(PolyVert { index, uv: first });
+                    let normal = if use_normal {
+                        if f & 1 != 0 {
+                            Some(self.vec3()?)
+                        } else {
+                            self.skip(1)?;
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    verts.push(PolyVert { index, uv: first, normal });
                 }
                 polys.push(Poly { format: raw, material, verts });
             }
@@ -202,7 +211,7 @@ impl R<'_> {
 
     fn simple_verts(&mut self) -> Result<Vec<Vertex>> {
         let n = self.u32()? as usize;
-        (0..n).map(|_| Ok(Vertex { pos: self.vec3()?, uv: self.uv()? })).collect()
+        (0..n).map(|_| Ok(Vertex { pos: self.vec3()?, uv: self.uv()?, normal: [0.0; 3] })).collect()
     }
 
     fn complex_verts(&mut self, format_raw: u32) -> Result<Vec<Vertex>> {
@@ -214,8 +223,14 @@ impl R<'_> {
         for _ in 0..n {
             let pos = self.vec3()?;
             let uv = self.uv()?;
-            self.skip(2 * uv_count + normal_words)?;
-            out.push(Vertex { pos, uv });
+            self.skip(2 * uv_count)?;
+            let normal = if normal_words == 3 {
+                self.vec3()?
+            } else {
+                self.skip(1)?;
+                [0.0; 3]
+            };
+            out.push(Vertex { pos, uv, normal });
         }
         Ok(out)
     }
@@ -636,6 +651,13 @@ impl Xf {
         std::array::from_fn(|i| self.pos[i] + p[0] * a[i] + p[1] * b[i] + p[2] * c[i])
     }
 
+    fn apply_dir(&self, n: Vec3) -> Vec3 {
+        let [a, b, c] = self.axes;
+        let v: Vec3 = std::array::from_fn(|i| n[0] * a[i] + n[1] * b[i] + n[2] * c[i]);
+        let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        if l > 1e-6 { [v[0] / l, v[1] / l, v[2] / l] } else { [0.0; 3] }
+    }
+
     /// `self` is the parent transform, `local` the child's.
     fn then(&self, local: &Xf) -> Xf {
         Xf {
@@ -671,8 +693,29 @@ fn collect(n: &Node, xf: &Xf, pool: &[Vertex], ctx: &Ctx, emit: bool, depth: u32
     match &n.data {
         Data::Verts(v) => pool = v,
         Data::Polys(polys) if emit => {
+            let face_normal = |a: Vec3, b: Vec3, c: Vec3| -> Vec3 {
+                let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+                let ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+                let n = [
+                    ab[1] * ac[2] - ab[2] * ac[1],
+                    ab[2] * ac[0] - ab[0] * ac[2],
+                    ab[0] * ac[1] - ab[1] * ac[0],
+                ];
+                let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+                if l > 1e-6 { [n[0] / l, n[1] / l, n[2] / l] } else { [0.0, 0.0, 1.0] }
+            };
+            let push_tri = |dst: &mut Vec<Vertex>, mut v0: Vertex, mut v1: Vertex, mut v2: Vertex| {
+                let zero = |n: Vec3| n[0] * n[0] + n[1] * n[1] + n[2] * n[2] < 1e-6;
+                if zero(v0.normal) || zero(v1.normal) || zero(v2.normal) {
+                    let fnm = face_normal(v0.pos, v1.pos, v2.pos);
+                    if zero(v0.normal) { v0.normal = fnm; }
+                    if zero(v1.normal) { v1.normal = fnm; }
+                    if zero(v2.normal) { v2.normal = fnm; }
+                }
+                dst.extend([v0, v1, v2]);
+            };
             for p in polys {
-                let Some(vs) = p.verts.iter().map(|pv| pool.get(pv.index as usize).map(|v| (v, pv.uv))).collect::<Option<Vec<_>>>() else {
+                let Some(vs) = p.verts.iter().map(|pv| pool.get(pv.index as usize).map(|v| (v, pv.uv, pv.normal))).collect::<Option<Vec<_>>>() else {
                     continue;
                 };
                 let slot = match out.iter().position(|b| b.material == p.material) {
@@ -682,16 +725,19 @@ fn collect(n: &Node, xf: &Xf, pool: &[Vertex], ctx: &Ctx, emit: bool, depth: u32
                         out.len() - 1
                     }
                 };
-                let mk = |i: usize| Vertex { pos: xf.apply(vs[i].0.pos), uv: vs[i].1.unwrap_or(vs[i].0.uv) };
+                let mk = |i: usize| {
+                    let raw_n = vs[i].2.unwrap_or(vs[i].0.normal);
+                    Vertex { pos: xf.apply(vs[i].0.pos), uv: vs[i].1.unwrap_or(vs[i].0.uv), normal: xf.apply_dir(raw_n) }
+                };
                 if p.format & 0x80 != 0 {
                     // a triangle strip
                     for i in 0..vs.len().saturating_sub(2) {
                         let (a, b) = if i % 2 == 0 { (i, i + 1) } else { (i + 1, i) };
-                        out[slot].verts.extend([mk(a), mk(b), mk(i + 2)]);
+                        push_tri(&mut out[slot].verts, mk(a), mk(b), mk(i + 2));
                     }
                 } else {
                     for i in 1..vs.len().saturating_sub(1) {
-                        out[slot].verts.extend([mk(0), mk(i), mk(i + 1)]);
+                        push_tri(&mut out[slot].verts, mk(0), mk(i), mk(i + 1));
                     }
                 }
             }
@@ -894,7 +940,7 @@ mod tests {
             assert_eq!((p[5],p[7]),(1,1));
             let children=(0..p[0] as u32).map(|list| {
                 let poly=Poly{format:0,material:list,verts:(0..3).map(|index|PolyVert{index,uv:None}).collect()};
-                let verts=[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.]].map(|pos|Vertex{pos,uv:[0.;2]}).to_vec();
+                let verts=[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.]].map(|pos|Vertex{pos,uv:[0.;2],normal:[0.,0.,1.]}).to_vec();
                 node("",6,Data::Verts(verts),vec![node("",8,Data::Polys(vec![poly]),vec![],0)],list)
             }).collect();
             let switch=node(if p[3]!=0 {"refer_LampKey"}else{"LocalKey"},21,Data::Switch{cases:p[0],key:p[1]},children,0);

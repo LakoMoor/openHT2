@@ -197,7 +197,7 @@ pub fn load_material_quads(res_path: &Path, names: &[String]) -> Result<Scene, S
             t
         })
         .collect();
-    let v = |x: f32, y: f32, u: f32, w: f32| b3d::Vertex { pos: [x, y, 0.0], uv: [u, w] };
+    let v = |x: f32, y: f32, u: f32, w: f32| b3d::Vertex { pos: [x, y, 0.0], uv: [u, w], normal: [0.0, 0.0, 1.0] };
     let batches = (0..names.len() as u32)
         .map(|material| b3d::Batch {
             material,

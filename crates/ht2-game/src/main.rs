@@ -656,6 +656,7 @@ struct Game {
     textures: TexturesId,
     /// Body first, then one object per wheel.
     truck_objects: Vec<ObjectId>,
+    truck_shadow: ObjectId,
     /// The models of the computer vehicles, made when first needed (`None`: not in the file).
     trucks: HashMap<String, Option<Truck>>,
     /// The same objects for each computer vehicle, per model it has had.
@@ -722,6 +723,8 @@ impl Game {
         let head_dir = (fwd - Vec3::Z * 0.14).normalize();
         let fog_start = s.fog_near.max(85.0);
         let fog_end = s.fog_far.max(fog_start + 180.0);
+        let angle = ((h - 6.0) / 12.0 * std::f32::consts::PI).clamp(0.15, std::f32::consts::PI - 0.15);
+        let sun_dir = Vec3::new(angle.cos() * 0.75, 0.35, angle.sin().max(0.25)).normalize();
         self.renderer.set_environment(EnvParams {
             fog_color: s.sun_sky,
             fog_start,
@@ -732,7 +735,9 @@ impl Game {
             head_pos: head_pos.to_array(),
             head_range: 110.0,
             head_dir: head_dir.to_array(),
-            _pad: 0.0,
+            ambient: 0.50,
+            sun_dir: sun_dir.to_array(),
+            unlit: 0.0,
         });
     }
     fn quicksave_path() -> PathBuf {
@@ -862,6 +867,7 @@ impl Game {
         }
         let textures = renderer.upload_textures(&world.models.assets);
         let truck_objects = renderer.add_parts(textures, &world.models.assets, &truck_parts(&world.truck));
+        let truck_shadow = renderer.add_shadow_quad();
         let traffic_objects = world.vehicle.traffic().iter().map(|_| HashMap::new()).collect();
         let cockpit=world.models.techs.iter().find(|t|t.index==world.vehicle.params.record)
             .and_then(|t|match cockpit::Cockpit::load(&mut renderer,&world.game_dir,&t.cabin,world.models.fallback_cabin.as_deref(),t.tank){Ok(c)=>Some(c),Err(e)=>{eprintln!("cockpit: {e}");None}});
@@ -881,7 +887,7 @@ impl Game {
         let weather = fs::read_to_string(world.game_dir.join("WEATHER.INI"))
             .map(|s| ht2_formats::weather::WeatherFile::parse(&s))
             .unwrap_or_else(|_| ht2_formats::weather::WeatherFile::parse(""));
-        let mut game = Game { effects,cockpit,#[cfg(windows)] radar_sound,#[cfg(windows)] horn_sound,#[cfg(windows)] engine_sound,#[cfg(windows)] refuel_sfx,#[cfg(windows)] repair_sfx,#[cfg(windows)] order_sfx,renderer, textures, truck_objects, trucks: HashMap::new(), traffic_objects, weather, day_hour: 10.0, headlights: false, world, movie: None, movie_mode: None, menu_mode: None, shown_menu: None, menu_buttons: Default::default(), action_index: 0, media_error: None };
+        let mut game = Game { effects,cockpit,#[cfg(windows)] radar_sound,#[cfg(windows)] horn_sound,#[cfg(windows)] engine_sound,#[cfg(windows)] refuel_sfx,#[cfg(windows)] repair_sfx,#[cfg(windows)] order_sfx,renderer, textures, truck_objects, truck_shadow, trucks: HashMap::new(), traffic_objects, weather, day_hour: 10.0, headlights: false, world, movie: None, movie_mode: None, menu_mode: None, shown_menu: None, menu_buttons: Default::default(), action_index: 0, media_error: None };
         game.update_sky(0.0);
         game.place_truck();
         game
@@ -918,6 +924,11 @@ impl Game {
         let v = &self.world.vehicle;
         let me = simcar::Pose { body: v.model(), steer: v.steer_angle(), wheel_angle: core::array::from_fn(|i| v.wheel_angle(i)), wheel_drop: core::array::from_fn(|i| v.wheel_drop(i)), model: None, hidden: false };
         place_parts(&mut self.renderer, &self.truck_objects, &self.world.truck, &me);
+        let gz = self.world.ground.height_at(v.pos.x, v.pos.y, v.pos.z + 2.0, 0.0).unwrap_or(v.pos.z);
+        let shadow_m = Mat4::from_translation(Vec3::new(v.pos.x, v.pos.y, gz + 0.08))
+            * Mat4::from_rotation_z(v.heading)
+            * Mat4::from_scale(Vec3::new(2.1, 4.5, 1.0));
+        self.renderer.set_model(self.truck_shadow, shadow_m);
         for (k, p) in self.world.vehicle.traffic().into_iter().enumerate() {
             let objects = &mut self.traffic_objects[k];
             for ids in objects.values() {

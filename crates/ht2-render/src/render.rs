@@ -30,7 +30,9 @@ struct Env {
     head_pos: vec3<f32>,
     head_range: f32,
     head_dir: vec3<f32>,
-    _pad: f32,
+    ambient: f32,
+    sun_dir: vec3<f32>,
+    unlit: f32,
 };
 @group(2) @binding(0) var<uniform> env: Env;
 
@@ -38,18 +40,28 @@ struct VOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) world_pos: vec3<f32>,
+    @location(2) world_normal: vec3<f32>,
 };
 
-@vertex fn vs(@location(0) p: vec3<f32>, @location(1) uv: vec2<f32>) -> VOut {
+@vertex fn vs(@location(0) p: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) n: vec3<f32>) -> VOut {
     var o: VOut;
     o.pos = obj.mvp * vec4<f32>(p, 1.0);
     o.uv = uv;
     o.world_pos = (obj.model * vec4<f32>(p, 1.0)).xyz;
+    o.world_normal = (obj.model * vec4<f32>(n, 0.0)).xyz;
     return o;
 }
 
-fn shade(base: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
-    var light = env.sun_color;
+fn shade(base: vec3<f32>, world_pos: vec3<f32>, world_normal: vec3<f32>, soft_norm: bool) -> vec3<f32> {
+    let nlen = length(world_normal);
+    let n = select(vec3<f32>(0.0, 0.0, 1.0), world_normal / nlen, nlen > 0.001);
+    let sdir = normalize(env.sun_dir);
+    let raw_ndl = dot(n, sdir);
+    let ndl = select(max(raw_ndl, 0.0), abs(raw_ndl) * 0.5 + 0.5, soft_norm);
+    // Direct3D-style directional sun + hemisphere ambient lift so shadow side keeps texture detail.
+    let hemi = 0.88 + 0.12 * n.z;
+    let diff = env.ambient * hemi + (1.0 - env.ambient) * (0.20 + 0.80 * ndl);
+    var light = env.sun_color * mix(diff, 1.0, env.unlit);
     if (env.head_on > 0.5) {
         let to_pt = world_pos - env.head_pos;
         let dist = length(to_pt);
@@ -72,13 +84,19 @@ fn shade(base: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
 @fragment fn fs(i: VOut) -> @location(0) vec4<f32> {
     let c = textureSample(tex, smp, i.uv) * tint;
     if (c.a < 0.5) { discard; }
-    return vec4<f32>(shade(c.rgb, i.world_pos), 1.0);
+    return vec4<f32>(shade(c.rgb, i.world_pos, i.world_normal, false), 1.0);
 }
 
 @fragment fn fs_blend(i: VOut) -> @location(0) vec4<f32> {
     let c = textureSample(tex, smp, i.uv) * tint;
     if (c.a < 0.01) { discard; }
-    return vec4<f32>(shade(c.rgb, i.world_pos), c.a);
+    return vec4<f32>(shade(c.rgb, i.world_pos, i.world_normal, true), c.a);
+}
+
+@fragment fn fs_sky(i: VOut) -> @location(0) vec4<f32> {
+    let c = textureSample(tex, smp, i.uv) * tint;
+    let col = c.rgb * mix(env.sun_color, vec3<f32>(1.0, 1.0, 1.0), 0.25);
+    return vec4<f32>(col, 1.0);
 }
 "#;
 
@@ -106,6 +124,7 @@ struct HudVertex {
 struct GpuVertex {
     pos: [f32; 3],
     uv: [f32; 2],
+    normal: [f32; 3],
 }
 
 struct DrawBatch {
@@ -123,6 +142,7 @@ struct Object {
     model: Mat4,
     visible: bool,
     cockpit: bool,
+    sky: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -139,7 +159,7 @@ struct ObjectUniform {
     model: [f32; 16],
 }
 
-/// Atmospheric fog, time-of-day ambient light and vehicle headlight beam parameters.
+/// Atmospheric fog, time-of-day directional sun + ambient light and vehicle headlight beam parameters.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable, Debug)]
 pub struct EnvParams {
@@ -152,7 +172,9 @@ pub struct EnvParams {
     pub head_pos: [f32; 3],
     pub head_range: f32,
     pub head_dir: [f32; 3],
-    pub _pad: f32,
+    pub ambient: f32,
+    pub sun_dir: [f32; 3],
+    pub unlit: f32,
 }
 
 impl Default for EnvParams {
@@ -167,7 +189,9 @@ impl Default for EnvParams {
             head_pos: [0.0; 3],
             head_range: 95.0,
             head_dir: [1.0, 0.0, 0.0],
-            _pad: 0.0,
+            ambient: 1.0,
+            sun_dir: [0.4, 0.5, 0.77],
+            unlit: 1.0,
         }
     }
 }
@@ -177,6 +201,7 @@ pub struct Renderer {
     pub queue: wgpu::Queue,
     pipeline: wgpu::RenderPipeline,
     pipeline_blend: wgpu::RenderPipeline,
+    pipeline_sky: wgpu::RenderPipeline,
     obj_layout: wgpu::BindGroupLayout,
     mat_layout: wgpu::BindGroupLayout,
     env_buf: wgpu::Buffer,
@@ -254,7 +279,7 @@ impl Renderer {
             bind_group_layouts: &[&obj_layout, &mat_layout, &env_layout],
             push_constant_ranges: &[],
         });
-        let make_pipeline = |entry: &str, blend: Option<wgpu::BlendState>, depth_write: bool| {
+        let make_pipeline = |entry: &str, blend: Option<wgpu::BlendState>, depth_write: bool, depth_cmp: wgpu::CompareFunction| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(entry),
                 layout: Some(&layout),
@@ -265,7 +290,7 @@ impl Renderer {
                     buffers: &[wgpu::VertexBufferLayout {
                         array_stride: std::mem::size_of::<GpuVertex>() as u64,
                         step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2],
+                        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x3],
                     }],
                 },
                 fragment: Some(wgpu::FragmentState {
@@ -278,7 +303,7 @@ impl Renderer {
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: wgpu::TextureFormat::Depth32Float,
                     depth_write_enabled: depth_write,
-                    depth_compare: wgpu::CompareFunction::Less,
+                    depth_compare: depth_cmp,
                     stencil: Default::default(),
                     bias: Default::default(),
                 }),
@@ -287,8 +312,9 @@ impl Renderer {
                 cache: None,
             })
         };
-        let pipeline = make_pipeline("fs", None, true);
-        let pipeline_blend = make_pipeline("fs_blend", Some(wgpu::BlendState::ALPHA_BLENDING), false);
+        let pipeline = make_pipeline("fs", None, true, wgpu::CompareFunction::Less);
+        let pipeline_blend = make_pipeline("fs_blend", Some(wgpu::BlendState::ALPHA_BLENDING), false, wgpu::CompareFunction::Less);
+        let pipeline_sky = make_pipeline("fs_sky", None, false, wgpu::CompareFunction::Always);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             address_mode_u: wgpu::AddressMode::Repeat,
             address_mode_v: wgpu::AddressMode::Repeat,
@@ -325,7 +351,7 @@ impl Renderer {
             cache: None,
         });
         let movie = crate::movie::Layer::new(&device, format);
-        Self { device, queue, pipeline, pipeline_blend, obj_layout, mat_layout, env_buf, env_bind, env, sampler, white, objects: Vec::new(), texture_sets: Vec::new(), depth: None, hud_pipeline, hud: Vec::new(), movie, sky_color: [0.45, 0.6, 0.8] }
+        Self { device, queue, pipeline, pipeline_blend, pipeline_sky, obj_layout, mat_layout, env_buf, env_bind, env, sampler, white, objects: Vec::new(), texture_sets: Vec::new(), depth: None, hud_pipeline, hud: Vec::new(), movie, sky_color: [0.45, 0.6, 0.8] }
     }
 
     /// Upload a scene's geometry and textures and return a handle to place it with [`set_model`](Self::set_model).
@@ -366,7 +392,7 @@ impl Renderer {
             .iter()
             .filter(|b| !b.verts.is_empty())
             .map(|b| {
-                let verts: Vec<GpuVertex> = b.verts.iter().map(|v| GpuVertex { pos: v.pos, uv: v.uv }).collect();
+                let verts: Vec<GpuVertex> = b.verts.iter().map(|v| GpuVertex { pos: v.pos, uv: v.uv, normal: v.normal }).collect();
                 let mut blend = false;
                 let (view, tint) = match scene.looks.get(b.material as usize) {
                     Some(Look::Texture(i)) => {
@@ -413,8 +439,75 @@ impl Renderer {
             layout: &self.obj_layout,
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: mvp.as_entire_binding() }],
         });
-        self.objects.push(Object { batches, mvp, bind, model: Mat4::IDENTITY, visible: true, cockpit: false });
+        self.objects.push(Object { batches, mvp, bind, model: Mat4::IDENTITY, visible: true, cockpit: false, sky: false });
         ObjectId(self.objects.len() - 1)
+    }
+
+    /// Create a soft oval blob shadow quad in the XY plane (2x2 unit square, scaled by model matrix).
+    pub fn add_shadow_quad(&mut self) -> ObjectId {
+        let mut rgba = vec![0u8; 32 * 32 * 4];
+        for y in 0..32 {
+            for x in 0..32 {
+                let u = (x as f32 + 0.5) / 16.0 - 1.0;
+                let v = (y as f32 + 0.5) / 16.0 - 1.0;
+                let r = (u * u + v * v).sqrt();
+                let a = ((1.0 - r).clamp(0.0, 1.0).powf(1.5) * 165.0) as u8;
+                let i = (y * 32 + x) * 4;
+                rgba[i..i + 4].copy_from_slice(&[0, 0, 0, a]);
+            }
+        }
+        let view = upload(&self.device, &self.queue, 32, 32, &rgba);
+        let tint_buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents: bytemuck::cast_slice(&[1.0f32; 4]),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.mat_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry { binding: 2, resource: tint_buf.as_entire_binding() },
+            ],
+        });
+        let n = [0.0, 0.0, 1.0];
+        let verts = [
+            GpuVertex { pos: [-1.0, -1.0, 0.0], uv: [0.0, 0.0], normal: n },
+            GpuVertex { pos: [1.0, -1.0, 0.0], uv: [1.0, 0.0], normal: n },
+            GpuVertex { pos: [1.0, 1.0, 0.0], uv: [1.0, 1.0], normal: n },
+            GpuVertex { pos: [-1.0, -1.0, 0.0], uv: [0.0, 0.0], normal: n },
+            GpuVertex { pos: [1.0, 1.0, 0.0], uv: [1.0, 1.0], normal: n },
+            GpuVertex { pos: [-1.0, 1.0, 0.0], uv: [0.0, 1.0], normal: n },
+        ];
+        let batch = DrawBatch {
+            blend: true,
+            vbuf: self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("shadow"),
+                contents: bytemuck::cast_slice(&verts),
+                usage: wgpu::BufferUsages::VERTEX,
+            }),
+            count: 6,
+            bind,
+        };
+        let mvp = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("mvp"),
+            size: std::mem::size_of::<ObjectUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let obj_bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.obj_layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: mvp.as_entire_binding() }],
+        });
+        self.objects.push(Object { batches: vec![batch], mvp, bind: obj_bind, model: Mat4::IDENTITY, visible: true, cockpit: false, sky: false });
+        ObjectId(self.objects.len() - 1)
+    }
+
+    /// Mark an object as sky dome geometry (drawn first, no depth write, no fog/normal shading).
+    pub fn set_sky(&mut self, id: ObjectId, sky: bool) {
+        self.objects[id.0].sky = sky;
     }
 
     /// What the 2D layer shows over the scene from the next frame on (window pixels).
@@ -514,11 +607,21 @@ impl Renderer {
             });
             if !cockpit {
                 if let Some([x,y,w,h])=viewport {pass.set_viewport(x as f32,y as f32,w as f32,h as f32,0.,1.);}
+                pass.set_pipeline(&self.pipeline_sky);
+                pass.set_bind_group(2, &self.env_bind, &[]);
+                for o in self.objects.iter().filter(|o| o.visible && o.sky) {
+                    pass.set_bind_group(0, &o.bind, &[]);
+                    for b in &o.batches {
+                        pass.set_bind_group(1, &b.bind, &[]);
+                        pass.set_vertex_buffer(0, b.vbuf.slice(..));
+                        pass.draw(0..b.count, 0..1);
+                    }
+                }
             }
             for blended in [false, true] {
                 pass.set_pipeline(if blended { &self.pipeline_blend } else { &self.pipeline });
                 pass.set_bind_group(2, &self.env_bind, &[]);
-                for o in self.objects.iter().filter(|o| o.visible && o.cockpit == cockpit) {
+                for o in self.objects.iter().filter(|o| o.visible && !o.sky && o.cockpit == cockpit) {
                     pass.set_bind_group(0, &o.bind, &[]);
                     for b in o.batches.iter().filter(|b| b.blend == blended) {
                         pass.set_bind_group(1, &b.bind, &[]);
