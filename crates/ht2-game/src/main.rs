@@ -619,7 +619,7 @@ fn run() -> Result<(), String> {
         }
         None => {
             let event_loop = EventLoop::new().map_err(|e| e.to_string())?;
-            let mut app = App { instance, world: Some(world), gfx: None, keys: HashSet::new(), last: Instant::now(), acc: 0.0, cab: false, show_minimap: true };
+            let mut app = App { instance, world: Some(world), gfx: None, keys: HashSet::new(), last: Instant::now(), acc: 0.0, cab: true, show_minimap: true };
             event_loop.run_app(&mut app).map_err(|e| e.to_string())
         }
     }
@@ -780,6 +780,31 @@ impl Game {
         self.renderer.clear_movie();
         self.menu_buttons = Default::default();
         println!("loaded game from {} (cash ${:.0}, odo {:.2} km)", path.display(), snap.money, snap.odometer_m * 0.001);
+        Ok(())
+    }
+    fn switch_truck(&mut self, prefix: &str) -> Result<(), String> {
+        let new_truck = self.world.models.truck(prefix)?;
+        for id in &self.truck_objects {
+            self.renderer.set_visible(*id, false);
+        }
+        self.truck_objects = self.renderer.add_parts(self.textures, &self.world.models.assets, &truck_parts(&new_truck));
+        if let Some(c) = &self.cockpit {
+            c.hide(&mut self.renderer);
+        }
+        self.cockpit = self.world.models.tech(prefix).ok().and_then(|t| {
+            cockpit::Cockpit::load(
+                &mut self.renderer,
+                &self.world.game_dir,
+                &t.cabin,
+                self.world.models.fallback_cabin.as_deref(),
+                t.tank,
+            ).ok()
+        });
+        self.world.truck = new_truck;
+        let (p, h) = (self.world.vehicle.pos, self.world.vehicle.heading);
+        self.world.vehicle = self.world.vehicle.respawned(p, h, &self.world.ground);
+        self.place_truck();
+        println!("switched truck to {prefix}");
         Ok(())
     }
     fn restart_game(&mut self) {
@@ -1035,9 +1060,10 @@ impl ApplicationHandler for App {
         let size = window.inner_size();
         let (adapter, device, queue) = pollster::block_on(request_device(&self.instance, Some(&surface))).expect("GPU");
         let format = surface.get_capabilities(&adapter).formats[0];
-        let game = Game::new(Renderer::new(device, queue, format), self.world.take().expect("world loaded"));
+        let mut game = Game::new(Renderer::new(device, queue, format), self.world.take().expect("world loaded"));
         let config = surface.get_default_config(&adapter, size.width.max(1), size.height.max(1)).expect("surface config");
         surface.configure(&game.renderer.device, &config);
+        game.menu_mode = Some(menu::MODE_MAIN);
         window.request_redraw();
         self.gfx = Some(Gfx { window, surface, config, game });
     }
@@ -1090,6 +1116,21 @@ impl ApplicationHandler for App {
                                 }
                                 0x111 => {
                                     if let Err(e) = g.game.load_quicksave() { eprintln!("load failed: {e}"); }
+                                    self.keys.clear();
+                                }
+                                0x120..=0x124 => {
+                                    let idx = (action - 0x120) as usize;
+                                    let (prefix, _, _, _) = menu::DEALER_OFFERS[idx];
+                                    if let Err(e) = g.game.switch_truck(prefix) {
+                                        eprintln!("dealer switch {prefix}: {e}");
+                                    } else {
+                                        #[cfg(windows)]
+                                        if let Some(sfx) = &mut g.game.order_sfx { let _ = sfx.trigger(); }
+                                    }
+                                    g.game.menu_mode = None;
+                                    g.game.shown_menu = None;
+                                    g.game.renderer.clear_movie();
+                                    g.game.menu_buttons = Default::default();
                                     self.keys.clear();
                                 }
                                 0x100..=0x104 => {
@@ -1157,6 +1198,21 @@ impl ApplicationHandler for App {
                                 }
                                 0x111 => {
                                     if let Err(e) = g.game.load_quicksave() { eprintln!("load failed: {e}"); }
+                                    self.keys.clear();
+                                }
+                                0x120..=0x124 => {
+                                    let idx = (action - 0x120) as usize;
+                                    let (prefix, _, _, _) = menu::DEALER_OFFERS[idx];
+                                    if let Err(e) = g.game.switch_truck(prefix) {
+                                        eprintln!("dealer switch {prefix}: {e}");
+                                    } else {
+                                        #[cfg(windows)]
+                                        if let Some(sfx) = &mut g.game.order_sfx { let _ = sfx.trigger(); }
+                                    }
+                                    g.game.menu_mode = None;
+                                    g.game.shown_menu = None;
+                                    g.game.renderer.clear_movie();
+                                    g.game.menu_buttons = Default::default();
                                     self.keys.clear();
                                 }
                                 0x100..=0x104 => {
@@ -1242,6 +1298,14 @@ impl ApplicationHandler for App {
                         if code == KeyCode::F9 {
                             if let Some(g) = self.gfx.as_mut() {
                                 if let Err(e) = g.game.load_quicksave() { eprintln!("load failed: {e}"); }
+                            }
+                        }
+                        if code == KeyCode::F7 {
+                            if let Some(g) = self.gfx.as_mut() {
+                                g.game.menu_mode = Some(menu::MODE_DEALER);
+                                g.game.shown_menu = None;
+                                g.game.menu_buttons = Default::default();
+                                self.keys.clear();
                             }
                         }
                         if code == KeyCode::F6 {

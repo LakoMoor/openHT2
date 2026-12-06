@@ -5,6 +5,16 @@ use std::path::Path;
 pub const MODE_MAIN: u32 = 100;
 pub const MODE_PAUSE: u32 = 101;
 pub const MODE_ORDERS: u32 = 102;
+pub const MODE_DEALER: u32 = 103;
+
+/// Truck dealership catalogue: `(model_prefix, display_name, esc16_preview_mask, price)`.
+pub const DEALER_OFFERS: [(&str, &str, &str, f64); 5] = [
+    ("Kamaz", "KAMAZ 54115  $28000", "m16\\Kamaz1.msk", 28000.0),
+    ("Daf", "DAF 95XF     $45000", "m16\\Daf1.msk", 45000.0),
+    ("Scania", "SCANIA R124  $52000", "m16\\Scania1.msk", 52000.0),
+    ("Freightliner", "FREIGHTLINER $68000", "m16\\Freightliner1.msk", 68000.0),
+    ("BmwM5", "BMW M5       $35000", "m16\\BmwM51.msk", 35000.0),
+];
 
 #[derive(Default)]
 pub struct Buttons {
@@ -21,6 +31,7 @@ impl Buttons {
             MODE_PAUSE => &[0xac, 0x110, 0x111, 0xa8, 0xa3, 0xa4],
             MODE_MAIN => &[0xac, 0xa8, 0x111, 0xac, 0xac, 0xac, 0xac, 0xa4],
             MODE_ORDERS => &[0x100, 0x101, 0x102, 0x103, 0x104, 0xac],
+            MODE_DEALER => &[0x120, 0x121, 0x122, 0x123, 0x124, 0xac],
             _ if len == 3 => &[0xa8, 0xac, 0xa3],
             _ => &[0xa8, 0xa3],
         }
@@ -56,7 +67,7 @@ impl Buttons {
                 let ids = Self::ids_for(mode, count);
                 self.action = Some(ids[self.selected.min(ids.len() - 1)]);
             }
-            2 if mode == MODE_PAUSE || mode == MODE_ORDERS => self.action = Some(0xac),
+            2 if mode == MODE_PAUSE || mode == MODE_ORDERS || mode == MODE_DEALER => self.action = Some(0xac),
             _ => {}
         }
     }
@@ -89,9 +100,9 @@ pub fn button_rects(game: &Path, mode: u32, family: u32, size: (u32,u32)) -> Res
             })
             .collect());
     }
-    if mode == MODE_PAUSE || mode == MODE_ORDERS {
+    if mode == MODE_PAUSE || mode == MODE_ORDERS || mode == MODE_DEALER {
         let count = 6usize;
-        let half_w = if mode == MODE_ORDERS { 270 } else { 170 };
+        let half_w = if mode == MODE_ORDERS || mode == MODE_DEALER { 270 } else { 170 };
         let cx = size.0 as i32 / 2;
         let top = size.1 as i32 / 2 - (count as i32 * 44) / 2 + 20;
         return Ok((0..count).map(|i| {
@@ -317,7 +328,7 @@ fn draw_overlay_menu(game: &Path, mode: u32, size: (u32, u32), world: Option<&ht
             let src = (sy * bg.width as usize + sx) * 4;
             let dst = (y * w as usize + x) * 4;
             rgba[dst..dst + 4].copy_from_slice(&bg.rgba[src..src + 4]);
-            if mode == MODE_PAUSE || mode == MODE_ORDERS {
+            if mode == MODE_PAUSE || mode == MODE_ORDERS || mode == MODE_DEALER {
                 rgba[dst] = (rgba[dst] as u16 * 3 / 5) as u8;
                 rgba[dst + 1] = (rgba[dst + 1] as u16 * 3 / 5) as u8;
                 rgba[dst + 2] = (rgba[dst + 2] as u16 * 3 / 5) as u8;
@@ -354,10 +365,16 @@ fn draw_overlay_menu(game: &Path, mode: u32, size: (u32, u32), world: Option<&ht
     let title = match mode {
         MODE_PAUSE => "ПАУЗА",
         MODE_ORDERS => "БИРЖА ЗАКАЗОВ",
+        MODE_DEALER => "АВТОСАЛОН",
         _ => "ГЛАВНОЕ МЕНЮ",
     };
     let mut labels: Vec<String> = match mode {
         MODE_PAUSE => vec!["ПРОДОЛЖИТЬ".into(), "СОХРАНИТЬ (F5)".into(), "ЗАГРУЗИТЬ (F9)".into(), "НАЧАТЬ СНАЧАЛА".into(), "ГЛАВНОЕ МЕНЮ".into(), "ВЫХОД".into()],
+        MODE_DEALER => {
+            let mut v: Vec<String> = DEALER_OFFERS.iter().map(|&(_, label, _, _)| label.to_string()).collect();
+            v.push("НАЗАД".into());
+            v
+        }
         MODE_ORDERS => {
             let mut v = Vec::new();
             if let Some(world) = world {
@@ -392,7 +409,7 @@ fn draw_overlay_menu(game: &Path, mode: u32, size: (u32, u32), world: Option<&ht
         }
     };
     let cx = w as i32 / 2;
-    let half_panel = if mode == MODE_ORDERS { 310 } else { 210 };
+    let half_panel = if mode == MODE_ORDERS || mode == MODE_DEALER { 310 } else { 210 };
     let title_y = rects[0].1 - 54;
     let (px0, py0, px1, py1) = ((cx - half_panel).max(0) as usize, (title_y - 20).max(0) as usize, (cx + half_panel).min(w as i32) as usize, (rects.last().unwrap().3 + 22).min(h as i32) as usize);
     for y in py0..py1 {
@@ -425,12 +442,25 @@ fn draw_overlay_menu(game: &Path, mode: u32, size: (u32, u32), world: Option<&ht
         let color = if active { [80, 255, 80, 255] } else { [235, 235, 235, 255] };
         draw_text(&mut rgba, label, cx, y0 + 10, color);
     }
+    if mode == MODE_DEALER {
+        let preview_idx = selected.min(DEALER_OFFERS.len() - 1);
+        let mask_name = DEALER_OFFERS[preview_idx].2;
+        if let Ok(raw) = resource(game, 16, mask_name) {
+            if let Ok((mw, mh, mrgba)) = ht2_formats::msk::Mask::parse_rgba(&raw, 16) {
+                let pw = i32::from(mw);
+                let ph = i32::from(mh);
+                let px0 = cx - pw / 2;
+                let py0 = (py0 as i32 - ph - 12).max(12);
+                blit_rgba_scaled(&mut rgba, size, &mrgba, (mw, mh), (px0, py0, px0 + pw, py0 + ph));
+            }
+        }
+    }
     Ok(rgba)
 }
 
 pub fn screen_input(game: &Path, mode: u32, family: u32, size: (u32, u32),
     world: Option<&ht2_sim::world::World>, input: Option<&Buttons>) -> Result<Vec<u8>, String> {
-    if mode == MODE_MAIN || mode == MODE_PAUSE || mode == MODE_ORDERS {
+    if mode == MODE_MAIN || mode == MODE_PAUSE || mode == MODE_ORDERS || mode == MODE_DEALER {
         return draw_overlay_menu(game, mode, size, world, input);
     }
     let t = background(game, mode, family)?;
