@@ -939,7 +939,7 @@ mod tests {
             if p[4]==0 {assert_eq!(p[5],0);assert_eq!(p[7],0);continue;}
             assert_eq!((p[5],p[7]),(1,1));
             let children=(0..p[0] as u32).map(|list| {
-                let poly=Poly{format:0,material:list,verts:(0..3).map(|index|PolyVert{index,uv:None}).collect()};
+                let poly=Poly{format:0,material:list,verts:(0..3).map(|index|PolyVert{index,uv:None,normal:None}).collect()};
                 let verts=[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.]].map(|pos|Vertex{pos,uv:[0.;2],normal:[0.,0.,1.]}).to_vec();
                 node("",6,Data::Verts(verts),vec![node("",8,Data::Polys(vec![poly]),vec![],0)],list)
             }).collect();

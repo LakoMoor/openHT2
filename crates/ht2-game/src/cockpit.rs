@@ -97,7 +97,7 @@ mod tests {
         let triangle=|z,color| scene::Scene {
             textures:vec![],looks:vec![scene::Look::Flat(color)],material_names:vec![],
             center:[0.;3],radius:1.,batches:vec![ht2_formats::b3d::Batch {
-                material:0,verts:[[-1.,-1.,z],[1.,-1.,z],[0.,1.,z]].map(|pos|ht2_formats::b3d::Vertex{pos,uv:[0.;2]}).to_vec(),
+                material:0,verts:[[-1.,-1.,z],[1.,-1.,z],[0.,1.,z]].map(|pos|ht2_formats::b3d::Vertex{pos,uv:[0.;2],normal:[0.,0.,1.]}).to_vec(),
             }],
         };
         renderer.add(&triangle(0.1,[1.,0.,0.]));
