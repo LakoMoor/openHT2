@@ -113,7 +113,7 @@ fn fill_scene(m: &mut Mem) -> u32 {
     for (o, v) in [(0x697dc4, 5.0), (0x697dc8, 6.0), (0x697dcc, 6.0), (0x697dd0, -5.0), (0x697dd4, -6.0), (0x697dd8, 0.0)] {
         m.set_f32(o, v);
     }
-    for (o, v) in [(0x697fd8, 1.1), (0x697fdc, -3.0), (0x697fe0, 2.6)] {
+    for (o, v) in [(0x697fd8, 1.05), (0x697fdc, -0.6), (0x697fe0, 0.55)] {
         m.set_f32(o, v);
     }
     let owner = m.alloc(0x4000);
@@ -233,7 +233,8 @@ impl Effects {
             }
             let id = self.objects[i][self.used[i]];
             self.used[i] += 1;
-            let (w, h) = (q.width.abs().max(0.01), q.height.abs().max(0.01));
+            let scale = if q.material.starts_with("mvapor") || q.material.starts_with("msmoke") { 0.35 } else { 0.55 };
+            let (w, h) = ((q.width.abs() * scale).max(0.01), (q.height.abs() * scale).max(0.01));
             let model = Mat4::from_cols(right.extend(0.0) * w, up.extend(0.0) * h, forward.extend(0.0), Vec4::new(q.position[0], q.position[1], q.position[2], 1.0));
             renderer.set_model(id, model);
             renderer.set_visible(id, true);

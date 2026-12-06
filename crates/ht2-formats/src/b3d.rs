@@ -555,6 +555,15 @@ impl B3d {
         self.triangles_skipping(only, &[])
     }
 
+    /// Collect triangles directly under the first block named `name`, even if it is a link prototype.
+    pub fn triangles_of_node(&self, name: &str) -> Vec<Batch> {
+        let ctx = self.context(None, &[]);
+        let Some(&node) = ctx.defs.get(name) else { return Vec::new() };
+        let mut out = Vec::new();
+        collect(node, &Xf::IDENTITY, &[], &ctx, true, 0, true, &mut out);
+        out
+    }
+
     /// Like [`triangles_in`](Self::triangles_in), leaving out links that instantiate the groups in `skip`.
     pub fn triangles_skipping(&self, only: Option<&str>, skip: &[&str]) -> Vec<Batch> {
         let ctx = self.context(only, skip);

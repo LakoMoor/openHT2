@@ -375,9 +375,7 @@ fn hud(v: &Vehicle, roads: &ht2_sim::road::RoadNet, size: (u32, u32), cab: bool,
             text(&mut out, line, ex + 10.0 * k, ey + 10.0 * k + i as f32 * 16.0 * k, 1.5 * k, *col);
         }
     }
-    let keys = format!("W/S GAS A/D STEER C {} L LIGHTS M MAP F2 ORDERS F3 DELIV ESC MENU", if cab { "CHASE" } else { "CAB" });
-    out.push(Rect { x: 8.0 * k, y: 8.0 * k, w: text_width(&keys, k) + 12.0 * k, h: 7.0 * k + 12.0 * k, color: [0.0, 0.0, 0.0, 0.45] });
-    text(&mut out, &keys, 14.0 * k, 14.0 * k, k, white);
+    let _ = cab;
     if show_minimap {
         let traffic: Vec<(Vec3, bool)> = v
             .traffic()
@@ -425,26 +423,20 @@ fn cab_view_proj(v: &Vehicle, eye: Vec3, tilt:f32, size: (u32,u32)) -> camera::F
 /// Chase camera pose with ground/geometry pull-in so the eye stays clear of walls and terrain.
 fn chase_from(pos: Vec3, fwd: Vec3, size: (u32, u32)) -> camera::Frame {
     let fwd = fwd.with_z(0.0).normalize_or(Vec3::Y);
-    let eye = pos - fwd * 16.0 + Vec3::Z * 6.5;
-    let target = pos + fwd * 10.0 + Vec3::Z * 1.5;
+    let eye = pos - fwd * 18.5 + Vec3::Z * 5.2;
+    let target = pos + fwd * 2.0 + Vec3::Z * 1.6;
     camera::from_pose(eye, target, Vec3::Z, size)
 }
 
 fn chase_from_ground(pos: Vec3, fwd: Vec3, ground: &Ground, size: (u32, u32)) -> camera::Frame {
     let fwd = fwd.with_z(0.0).normalize_or(Vec3::Y);
-    let anchor = pos + Vec3::Z * 2.5;
-    let mut eye = pos - fwd * 16.0 + Vec3::Z * 6.5;
-    if let Some((hit, _)) = ground.segment_hit(anchor, eye) {
-        let dir = (eye - anchor).normalize_or(-fwd);
-        let dist = ((hit - anchor).length() - 0.6).max(3.5);
-        eye = anchor + dir * dist;
-    }
+    let mut eye = pos - fwd * 18.5 + Vec3::Z * 5.2;
     if let Some(gz) = ground.height_at(eye.x, eye.y, eye.z + 5.0, 0.0) {
-        if eye.z < gz + 1.2 {
-            eye.z = gz + 1.2;
+        if eye.z < gz + 1.8 {
+            eye.z = gz + 1.8;
         }
     }
-    let target = pos + fwd * 10.0 + Vec3::Z * 1.5;
+    let target = pos + fwd * 2.0 + Vec3::Z * 1.6;
     camera::from_pose(eye, target, Vec3::Z, size)
 }
 
@@ -657,7 +649,7 @@ struct Game {
     /// Body first, then one object per wheel.
     truck_objects: Vec<ObjectId>,
     truck_shadow: ObjectId,
-    sky_dome: Option<ObjectId>,
+    sky_dome: Option<(ObjectId, f32, Vec3)>,
     /// The models of the computer vehicles, made when first needed (`None`: not in the file).
     trucks: HashMap<String, Option<Truck>>,
     /// The same objects for each computer vehicle, per model it has had.
@@ -726,10 +718,11 @@ impl Game {
         let fog_end = s.fog_far.max(fog_start + 180.0);
         let angle = ((h - 6.0) / 12.0 * std::f32::consts::PI).clamp(0.15, std::f32::consts::PI - 0.15);
         let sun_dir = Vec3::new(angle.cos() * 0.75, 0.35, angle.sin().max(0.25)).normalize();
-        if let Some(sky_id) = self.sky_dome {
-            let sky_m = Mat4::from_translation(Vec3::new(cam_pos.x, cam_pos.y, cam_pos.z - 25.0))
+        if let Some((sky_id, sky_scale, sky_center)) = self.sky_dome {
+            let sky_m = Mat4::from_translation(cam_pos)
                 * Mat4::from_rotation_z(self.day_hour * 0.15)
-                * Mat4::from_scale(Vec3::splat(1.2));
+                * Mat4::from_scale(Vec3::splat(sky_scale))
+                * Mat4::from_translation(-sky_center);
             self.renderer.set_model(sky_id, sky_m);
         }
         self.renderer.set_environment(EnvParams {
@@ -875,11 +868,22 @@ impl Game {
         let textures = renderer.upload_textures(&world.models.assets);
         let truck_objects = renderer.add_parts(textures, &world.models.assets, &truck_parts(&world.truck));
         let truck_shadow = renderer.add_shadow_quad();
-        let sky_dome = match scene::load(&world.game_dir.join("COMMON").join("COMMON.B3D"), Some("sky_tex")) {
-            Ok(sc) => {
-                let id = renderer.add(&sc);
-                renderer.set_sky(id, true);
-                Some(id)
+        let sky_dome = match scene::load_assets(&world.game_dir.join("COMMON").join("COMMON.B3D")) {
+            Ok((model, mut sc)) => {
+                let batches = model.triangles_of_node("sky_tex");
+                if batches.is_empty() {
+                    eprintln!("sky dome: sky_tex empty");
+                    None
+                } else {
+                    sc.set_batches(batches);
+                    let center = Vec3::from_array(sc.center);
+                    let radius = sc.radius.max(1.0);
+                    let scale = 120.0 / radius;
+                    let id = renderer.add(&sc);
+                    renderer.set_sky(id, true);
+                    println!("sky dome: loaded COMMON.B3D sky_tex ({} batches, radius {radius:.1} -> scale {scale:.3})", sc.batches.len());
+                    Some((id, scale, Vec3::new(center.x, center.y, center.z - radius * 0.2)))
+                }
             }
             Err(e) => {
                 eprintln!("sky dome: {e}");
