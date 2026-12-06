@@ -152,6 +152,42 @@ mod mode_integration_tests {
             assert!(owner.backend.diagnostics.is_empty());
         });
     }
+
+    #[test]
+    #[ignore = "requires HT2_GAME installed game data"]
+    fn player_traffic_collision_uses_ported_contact_pair() {
+        let game = std::path::PathBuf::from(std::env::var("HT2_GAME").expect("HT2_GAME"));
+        let world = crate::load_world(&game, "ENV", None).unwrap();
+        let params = &world.truck.params;
+        let data = std::fs::read(game.join("vehicle.tech")).unwrap();
+        let start = world.spawn.0 + Vec3::Z * world.spawn.2;
+        let mut car = SimCar::new(&data, params.record, &params.wheel_nodes, &params.add_nodes, &world.ground, start, world.spawn.1).unwrap();
+        // Place a stationary traffic vehicle 9 m directly ahead of the player
+        let fwd = car.body().y_axis.truncate().normalize();
+        let target_pos = car.pos() + fwd * 9.0;
+        let tcar = CAR + CAR_STRIDE;
+        let (c, s) = (world.spawn.1.cos(), world.spawn.1.sin());
+        let mat = [c, s, 0.0, -s, c, 0.0, 0.0, 0.0, 1.0, target_pos.x, target_pos.y, target_pos.z + 0.5];
+        let room = car.room();
+        let vid = car.vid;
+        with_world(&world.ground, car.rooms, |w| ctor::fn_004ebd00(&mut car.m, w, tcar, room, mat, vid));
+        let place = world.ground.roads.nearest([target_pos.x as f64, target_pos.y as f64, target_pos.z as f64]).unwrap();
+        car.traffic.push((tcar, ai::Driver::new(place)));
+        // Accelerate player straight into the traffic vehicle
+        let t_pos0 = Vec3::new(car.m.f32(tcar + 0x34), car.m.f32(tcar + 0x38), car.m.f32(tcar + 0x3c));
+        for _ in 0..240 {
+            car.step(&world.ground, 1.0 / 60.0, 1.0, 0.0, 0);
+            if car.vehicle_contacts() > 0 {
+                break;
+            }
+        }
+        assert!(car.vehicle_contacts() > 0, "expected player-traffic contact_pair resolution");
+        assert!(car.pos().is_finite() && car.speed().is_finite());
+        let t_pos1 = Vec3::new(car.m.f32(tcar + 0x34), car.m.f32(tcar + 0x38), car.m.f32(tcar + 0x3c));
+        let t_vel = Vec3::new(car.m.f32(tcar + 0xdc), car.m.f32(tcar + 0xe0), car.m.f32(tcar + 0xe4));
+        assert!(t_pos1.is_finite() && t_vel.is_finite());
+        assert!((t_pos1 - t_pos0).length() > 0.01 || t_vel.length() > 0.1, "expected impulse/separation on traffic car");
+    }
 }
 
 use crate::ground::Ground;
@@ -227,6 +263,8 @@ pub struct SimCar {
     /// it loads them).
     slot_model: Vec<Option<String>>,
     records: HashMap<String, i32>,
+    /// Number of vehicle-to-vehicle contact resolutions performed through `contact_pair` (`0x581990`).
+    vehicle_contacts: u64,
 }
 
 
@@ -300,7 +338,7 @@ impl SimCar {
         m.set_i16(CAR + 0x2704, 1);
         m.set_i16(CAR + 0x2706, 1);
         ht2_sim::gearbox::fn_004ff770(&mut m, CAR, 1);
-        Ok(SimCar { m, time: 0.0, radar_ticks:0, radar_lamp:0, radar_sound:None, rooms, traffic: Vec::new(), vid, autopilot: None, rng: Default::default(), ai_world: None, game_actions: Vec::new(), slot_player: Vec::new(), slot_model: Vec::new(), records: HashMap::new() })
+        Ok(SimCar { m, time: 0.0, radar_ticks:0, radar_lamp:0, radar_sound:None, rooms, traffic: Vec::new(), vid, autopilot: None, rng: Default::default(), ai_world: None, game_actions: Vec::new(), slot_player: Vec::new(), slot_model: Vec::new(), records: HashMap::new(), vehicle_contacts: 0 })
     }
 
     /// One step of `dt` seconds with the pedals in `0..=1` and the steering keys (-1 right, 1 left).
@@ -332,6 +370,7 @@ impl SimCar {
             ai::drive(m, CAR, &ground.roads, &mut self.rng, drv, 0, 0, dt as f64, &others);
             with_world(ground, self.rooms, |w| step::fn_004fdc80(m, w, CAR));
             self.step_traffic(ground, dt);
+            self.resolve_vehicle_contacts();
             self.update_radar_panel();
             return;
         }
@@ -366,7 +405,190 @@ impl SimCar {
         m.set_i16(CAR + 0x2716, (braking > 0.0) as i16);
         with_world(ground, self.rooms, |w| step::fn_004fdc80(m, w, CAR));
         self.step_traffic(ground, dt);
+        self.resolve_vehicle_contacts();
         self.update_radar_panel();
+    }
+
+    /// Resolve vehicle-to-vehicle overlaps between active bodies (player and traffic) using the
+    /// ported two-body contact resolver `ht2_sim::contact_pair::contact_pair` (`0x581990` -> `0x57eae0`).
+    /// Proxy `MovingItem` records are bridged from `_Car_V` poses, velocities, masses and inertias;
+    /// full engine `MovingItem` ownership in the scene pass is still pending.
+    fn resolve_vehicle_contacts(&mut self) {
+        const BODY_A: u32 = 0x1e00_0000;
+        const BODY_B: u32 = 0x1e00_2000;
+        const REC: u32 = 0x1e00_4000;
+        let mut active = Vec::with_capacity(1 + self.traffic.len());
+        active.push(CAR);
+        for (slot, (car, _)) in self.traffic.iter().enumerate() {
+            if self.ai_world.is_none() || self.slot_player.get(slot).copied().flatten().is_some() {
+                active.push(*car);
+            }
+        }
+        if active.len() < 2 {
+            return;
+        }
+        struct Obb {
+            car: u32,
+            center: Vec3,
+            ax: Vec3,
+            ay: Vec3,
+            hx: f32,
+            hy: f32,
+            hz: f32,
+            radius: f32,
+        }
+        let mut boxes = Vec::with_capacity(active.len());
+        for &car in &active {
+            let m = &self.m;
+            let center = Vec3::new(m.f32(car + 0x34), m.f32(car + 0x38), m.f32(car + 0x3c));
+            let ax = Vec3::new(m.f32(car + 0x10), m.f32(car + 0x14), 0.0).normalize_or(Vec3::X);
+            let ay = Vec3::new(m.f32(car + 0x1c), m.f32(car + 0x20), 0.0).normalize_or(Vec3::Y);
+            let n = m.i32(car + 0xdd4).clamp(0, 8) as u32;
+            let (mut mx, mut my) = (0.9f32, 2.0f32);
+            for k in 0..n {
+                mx = mx.max(m.f32(car + 0x1cbc + 12 * k).abs());
+                my = my.max(m.f32(car + 0x1cc0 + 12 * k).abs());
+            }
+            let (hx, hy, hz) = (mx + 0.25, my + 0.85, 1.5);
+            let radius = (hx * hx + hy * hy + hz * hz).sqrt();
+            boxes.push(Obb { car, center, ax, ay, hx, hy, hz, radius });
+        }
+
+        struct Bridge {
+            car_a: u32,
+            car_b: u32,
+            body_a: u32,
+            body_b: u32,
+        }
+        impl ht2_sim::moving_item::ItemVirtuals for Bridge {
+            fn virt(&mut self, m: &mut Mem, this: u32, slot: u32, args: &[u32]) {
+                let car = if this == self.body_a {
+                    self.car_a
+                } else if this == self.body_b {
+                    self.car_b
+                } else {
+                    return;
+                };
+                let v = [m.f32(args[0]), m.f32(args[0] + 4), m.f32(args[0] + 8)];
+                if !v.iter().all(|x| x.is_finite()) {
+                    return;
+                }
+                match slot {
+                    0x90 => {
+                        for i in 0..3 {
+                            m.set_f32(car + 0xdc + 4 * i, v[i as usize]);
+                        }
+                        let fwd = [m.f32(car + 0x1c), m.f32(car + 0x20), m.f32(car + 0x24)];
+                        let spd = v[0] * fwd[0] + v[1] * fwd[1] + v[2] * fwd[2];
+                        m.set_f32(car + 0xdc8, spd);
+                    }
+                    0x94 => {
+                        for i in 0..3 {
+                            m.set_f32(car + 0xe8 + 4 * i, v[i as usize]);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        impl ht2_sim::contact_resolve::ResolveOwner for Bridge {
+            fn report(&mut self, _m: &Mem, _vec: u32, _text: u32, _limit: f32) {}
+            fn log(&mut self) {}
+        }
+
+        for i in 0..boxes.len() {
+            for j in (i + 1)..boxes.len() {
+                let (a, b) = (&boxes[i], &boxes[j]);
+                let d = a.center - b.center;
+                if d.length_squared() > (a.radius + b.radius) * (a.radius + b.radius) {
+                    continue;
+                }
+                if d.z.abs() >= a.hz + b.hz {
+                    continue;
+                }
+                // 2D SAT on the four horizontal OBB axes
+                let axes = [a.ax, a.ay, b.ax, b.ay];
+                let mut min_pen = f32::INFINITY;
+                let mut normal = Vec3::X;
+                let mut separated = false;
+                for axis in axes {
+                    let ra = a.hx * a.ax.dot(axis).abs() + a.hy * a.ay.dot(axis).abs();
+                    let rb = b.hx * b.ax.dot(axis).abs() + b.hy * b.ay.dot(axis).abs();
+                    let proj = d.dot(axis);
+                    let pen = (ra + rb) - proj.abs();
+                    if pen <= 0.0 {
+                        separated = true;
+                        break;
+                    }
+                    if pen < min_pen {
+                        min_pen = pen;
+                        normal = if proj >= 0.0 { axis } else { -axis };
+                    }
+                }
+                if separated || !min_pen.is_finite() || min_pen <= 1e-4 {
+                    continue;
+                }
+                let pt = (a.center + b.center) * 0.5;
+                let populate = |m: &mut Mem, dst: u32, car: u32, rad: f32| {
+                    for off in (0..0x1000u32).step_by(4) {
+                        m.set_u32(dst + off, 0);
+                    }
+                    m.set_u32(dst + 0x188, 2);
+                    for k in 0..12u32 {
+                        let w = m.u32(car + 0x10 + 4 * k);
+                        m.set_u32(dst + 0xc64 + 4 * k, w);
+                    }
+                    for k in 0..3u32 {
+                        let lv = m.u32(car + 0xdc + 4 * k);
+                        let av = m.u32(car + 0xe8 + 4 * k);
+                        m.set_u32(dst + 0x1a0 + 4 * k, lv);
+                        m.set_u32(dst + 0x1ac + 4 * k, av);
+                        m.set_u32(dst + 0xce4 + 4 * k, lv);
+                        m.set_u32(dst + 0xcf0 + 4 * k, av);
+                        let inv_i = m.f32(car + 0x1f48 + 4 * k).max(100.0);
+                        m.set_f32(dst + 0xcd8 + 4 * k, inv_i);
+                    }
+                    let mass = m.f32(car + 0x2640).max(500.0);
+                    m.set_f32(dst + 0xcc4, mass);
+                    m.set_f32(dst + 0x590, 0.25);
+                    m.set_f32(dst + 0xcd0, rad);
+                };
+                populate(&mut self.m, BODY_A, a.car, a.radius);
+                populate(&mut self.m, BODY_B, b.car, b.radius);
+                self.m.set_u32(0x6f653c, BODY_B + 0x17c);
+                self.m.set_u32(BODY_B + 0x180, 0);
+                self.m.set_f32(0x696be0, 1.0);
+                for off in (0..0x100u32).step_by(4) {
+                    self.m.set_u32(REC + off, 0);
+                }
+                self.m.set_f32(REC + 0x34, pt.x);
+                self.m.set_f32(REC + 0x38, pt.y);
+                self.m.set_f32(REC + 0x3c, pt.z);
+                self.m.set_f32(REC + 0x40, normal.x);
+                self.m.set_f32(REC + 0x44, normal.y);
+                self.m.set_f32(REC + 0x48, normal.z);
+                self.m.set_u32(REC + 0x74, BODY_B);
+                let mut bridge = Bridge { car_a: a.car, car_b: b.car, body_a: BODY_A, body_b: BODY_B };
+                ht2_sim::contact_pair::contact_pair(&mut self.m, BODY_A, REC, 0, 1.0, &mut bridge);
+                // Separate overlapping bodies proportionally to inverse mass
+                let ma = self.m.f32(a.car + 0x2640).max(500.0);
+                let mb = self.m.f32(b.car + 0x2640).max(500.0);
+                let inv_sum = 1.0 / ma + 1.0 / mb;
+                let push_a = normal * (min_pen * (1.0 / ma) / inv_sum);
+                let push_b = normal * (min_pen * (1.0 / mb) / inv_sum);
+                for (car, delta) in [(a.car, push_a), (b.car, -push_b)] {
+                    let x = self.m.f32(car + 0x34) + delta.x;
+                    let y = self.m.f32(car + 0x38) + delta.y;
+                    self.m.set_f32(car + 0x34, x);
+                    self.m.set_f32(car + 0x38, y);
+                }
+                self.vehicle_contacts += 1;
+            }
+        }
+    }
+
+    pub fn vehicle_contacts(&self) -> u64 {
+        self.vehicle_contacts
     }
 
     /// Original viewer radar command generation; the frame counter is a

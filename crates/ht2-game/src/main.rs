@@ -460,11 +460,40 @@ fn run() -> Result<(), String> {
             }
             let mut t = 0.0;
             let trace = std::env::var_os("HT2_TRACE").is_some();
+            let frames_dir = std::env::var_os("HT2_FRAMES_DIR").map(PathBuf::from);
+            let frame_step = 1.0 / std::env::var("HT2_FPS").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(10.0).max(1.0);
+            if let Some(dir) = &frames_dir {
+                fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            }
+            let mut next_frame = 0.0f32;
+            let mut frame_idx = 0u32;
             let mut next_print = 0.0;
             while t < seconds {
                 game.world.vehicle.step(Input { steer: (t * 0.6).sin() * 0.25, throttle: 1.0, brake: 0.0 }, &game.world.ground, STEP);
                 game.step_effects(STEP);
                 t += STEP;
+                if let Some(dir) = &frames_dir {
+                    if t >= next_frame {
+                        game.place_truck();
+                        let v = &game.world.vehicle;
+                        let aspect = size.0 as f32 / size.1 as f32;
+                        let follow = std::env::var("HT2_FOLLOW").ok().and_then(|k| k.parse::<usize>().ok()).and_then(|k| v.traffic().into_iter().filter(|p| !p.hidden).nth(k));
+                        let cockpit_visible = cab && !overview && follow.is_none();
+                        let vp = match follow {
+                            Some(p) => chase_from(p.body.w_axis.truncate(), p.body.y_axis.truncate(), size).combined(),
+                            None if overview => overview_view_proj(v, aspect, 1500.0),
+                            None if cab => cab_view_proj(v, game.world.truck.cab_eye, game.world.truck.cab_tilt, size).combined(),
+                            None => chase_view_proj(v, size).combined(),
+                        };
+                        game.place_cockpit(cockpit_visible);
+                        game.place_effects(vp);
+                        game.renderer.set_hud(if cockpit_visible && game.cockpit.is_some() { Vec::new() } else { hud(&game.world.vehicle, size, cab) });
+                        let rgba = game.renderer.screenshot(size, vp);
+                        save_png(&dir.join(format!("frame_{frame_idx:04}.png")), size, &rgba)?;
+                        frame_idx += 1;
+                        next_frame += frame_step;
+                    }
+                }
                 if trace && t >= next_print {
                     let below = game.world.vehicle.room_below(&game.world.ground);
                     println!("  room below {below:?}");

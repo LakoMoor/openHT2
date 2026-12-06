@@ -15,8 +15,11 @@
 //! - links (type 18, `0x5f9b00`): the linked group in the space of the link; the room queries take
 //!   the hit back to world space (`0x4e5698`).
 //!
-//! Not ported yet: the sphere sweeps (mode bit 2), the volumes of types 14..17 and the walls
-//! (type 20); they report nothing. Spaces inside spaces are taken as absolute.
+//! - spheres (type 14, `shape::VOL_SPHERE`) and walls (type 20, `shape::VOL_WALL`): wired to the
+//!   ported volume test (`ht2_sim::shape::fn_005f6820`).
+//!
+//! Not ported yet: the volumes of types 15..17 and non-sphere swept queries; they report nothing.
+//! Spaces inside spaces are taken as absolute.
 
 use ht2_formats::b3d::{self, Data, Node};
 use ht2_sim::contact::World;
@@ -184,6 +187,14 @@ impl Scene {
                         b.image.push((pts, points.iter().flat_map(|v| v.map(f32::to_bits)).collect()));
                         let vol = b.alloc(12);
                         b.image.push((vol, vec![shape::VOL_WALL, points.len() as u32, pts]));
+                        Op::Volume { vol, surface }
+                    }
+                    (Data::CollisionVolume { volume_kind: 1, geometry, surface, params, .. }, _) if geometry.len() >= 4 => {
+                        let surface = b.surface(*surface, params);
+                        let data = b.alloc(16);
+                        b.image.push((data, geometry[..4].iter().map(|v| v.to_bits()).collect()));
+                        let vol = b.alloc(12);
+                        b.image.push((vol, vec![shape::VOL_SPHERE, 0, data]));
                         Op::Volume { vol, surface }
                     }
                     (Data::Split { plane }, _) => Op::Split { vol: b.plane_vol(shape::VOL_PLANE, *plane) },
