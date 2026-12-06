@@ -97,8 +97,8 @@ fn shade(base: vec3<f32>, world_pos: vec3<f32>, world_normal: vec3<f32>, soft_no
 
 @fragment fn fs_sky(i: VOut) -> @location(0) vec4<f32> {
     let raw_u = fract(i.uv.x + env.sky_uv.x);
-    let mirror_u = 1.0 - abs(raw_u * 2.0 - 1.0);
-    let c = textureSample(tex, smp, vec2<f32>(mirror_u, i.uv.y + env.sky_uv.y)) * tint;
+    let mirror_u = clamp(1.0 - abs(raw_u * 2.0 - 1.0), 0.01, 0.99);
+    let c = textureSample(tex, smp, vec2<f32>(mirror_u, clamp(i.uv.y + env.sky_uv.y, 0.01, 0.99))) * tint;
     let dir = normalize(i.world_pos - env.cam_pos);
     let horizon = clamp(dir.z * 3.5 + 0.15, 0.0, 1.0);
     let sky_lit = c.rgb * mix(env.sun_color, vec3<f32>(1.0, 1.0, 1.0), 0.18);
@@ -621,6 +621,73 @@ impl Renderer {
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: mvp.as_entire_binding() }],
         });
         self.objects.push(Object { batches: vec![batch], mvp, bind: obj_bind, model: Mat4::IDENTITY, visible: true, cockpit: false, sky: false });
+        ObjectId(self.objects.len() - 1)
+    }
+
+    /// Create a soft radial glow quad (for vehicle headlights and red brake lights).
+    pub fn add_glow_quad(&mut self, rgb: [u8; 3]) -> ObjectId {
+        let mut rgba = vec![0u8; 32 * 32 * 4];
+        for y in 0..32 {
+            for x in 0..32 {
+                let u = (x as f32 + 0.5) / 16.0 - 1.0;
+                let v = (y as f32 + 0.5) / 16.0 - 1.0;
+                let r = (u * u + v * v).sqrt();
+                let f = (1.0 - r).clamp(0.0, 1.0);
+                let core = f.powf(2.2);
+                let a = (f.powf(1.4) * 235.0) as u8;
+                let r_c = (rgb[0] as f32 + (255.0 - rgb[0] as f32) * core * 0.65).min(255.0) as u8;
+                let g_c = (rgb[1] as f32 + (255.0 - rgb[1] as f32) * core * 0.65).min(255.0) as u8;
+                let b_c = (rgb[2] as f32 + (255.0 - rgb[2] as f32) * core * 0.65).min(255.0) as u8;
+                let i = (y * 32 + x) * 4;
+                rgba[i..i + 4].copy_from_slice(&[r_c, g_c, b_c, a]);
+            }
+        }
+        let view = upload(&self.device, &self.queue, 32, 32, &rgba);
+        let tint_buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents: bytemuck::cast_slice(&[2.5f32, 2.5, 2.5, 1.0]),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("glow_mat"),
+            layout: &self.mat_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry { binding: 2, resource: tint_buf.as_entire_binding() },
+            ],
+        });
+        let n = [0.0, 0.0, 1.0];
+        let verts = [
+            GpuVertex { pos: [-1.0, -1.0, 0.0], uv: [0.0, 0.0], normal: n },
+            GpuVertex { pos: [1.0, -1.0, 0.0], uv: [1.0, 0.0], normal: n },
+            GpuVertex { pos: [1.0, 1.0, 0.0], uv: [1.0, 1.0], normal: n },
+            GpuVertex { pos: [-1.0, -1.0, 0.0], uv: [0.0, 0.0], normal: n },
+            GpuVertex { pos: [1.0, 1.0, 0.0], uv: [1.0, 1.0], normal: n },
+            GpuVertex { pos: [-1.0, 1.0, 0.0], uv: [0.0, 1.0], normal: n },
+        ];
+        let batch = DrawBatch {
+            blend: true,
+            vbuf: self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("glow"),
+                contents: bytemuck::cast_slice(&verts),
+                usage: wgpu::BufferUsages::VERTEX,
+            }),
+            count: 6,
+            bind,
+        };
+        let mvp = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("glow_mvp"),
+            size: std::mem::size_of::<ObjectUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let obj_bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.obj_layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: mvp.as_entire_binding() }],
+        });
+        self.objects.push(Object { batches: vec![batch], mvp, bind: obj_bind, model: Mat4::IDENTITY, visible: false, cockpit: false, sky: false });
         ObjectId(self.objects.len() - 1)
     }
 

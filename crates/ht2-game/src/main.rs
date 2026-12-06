@@ -654,6 +654,8 @@ struct Game {
     /// Body first, then one object per wheel.
     truck_objects: Vec<ObjectId>,
     truck_shadow: ObjectId,
+    head_glows: [ObjectId; 2],
+    brake_glows: [ObjectId; 2],
     sky_dome: Option<ObjectId>,
     /// The models of the computer vehicles, made when first needed (`None`: not in the file).
     trucks: HashMap<String, Option<Truck>>,
@@ -897,6 +899,8 @@ impl Game {
         let textures = renderer.upload_textures(&world.models.assets);
         let truck_objects = renderer.add_parts(textures, &world.models.assets, &truck_parts(&world.truck));
         let truck_shadow = renderer.add_shadow_quad();
+        let head_glows = [renderer.add_glow_quad([255, 245, 200]), renderer.add_glow_quad([255, 245, 200])];
+        let brake_glows = [renderer.add_glow_quad([255, 35, 25]), renderer.add_glow_quad([255, 35, 25])];
         let sky_dome = (|| -> Option<ObjectId> {
             let res_bytes = fs::read(world.game_dir.join("COMMON").join("COMMON.RES")).ok()?;
             let res = ht2_formats::res::Res::parse(&res_bytes).ok()?;
@@ -938,7 +942,7 @@ impl Game {
             Ok(u) => Some(u),
             Err(e) => { eprintln!("hud_ui: {e}"); None }
         };
-        let mut game = Game { effects,cockpit,hud_ui,show_mirrors:true,#[cfg(windows)] radar_sound,#[cfg(windows)] horn_sound,#[cfg(windows)] engine_sound,#[cfg(windows)] refuel_sfx,#[cfg(windows)] repair_sfx,#[cfg(windows)] order_sfx,renderer, textures, truck_objects, truck_shadow, sky_dome, trucks: HashMap::new(), traffic_objects, weather, day_hour: 10.0, headlights: false, world, movie: None, movie_mode: None, menu_mode: None, shown_menu: None, menu_buttons: Default::default(), action_index: 0, media_error: None };
+        let mut game = Game { effects,cockpit,hud_ui,show_mirrors:true,#[cfg(windows)] radar_sound,#[cfg(windows)] horn_sound,#[cfg(windows)] engine_sound,#[cfg(windows)] refuel_sfx,#[cfg(windows)] repair_sfx,#[cfg(windows)] order_sfx,renderer, textures, truck_objects, truck_shadow, head_glows, brake_glows, sky_dome, trucks: HashMap::new(), traffic_objects, weather, day_hour: 10.0, headlights: false, world, movie: None, movie_mode: None, menu_mode: None, shown_menu: None, menu_buttons: Default::default(), action_index: 0, media_error: None };
         game.update_sky(0.0);
         game.place_truck();
         game
@@ -992,6 +996,20 @@ impl Game {
             * Mat4::from_rotation_z(v.heading)
             * Mat4::from_scale(Vec3::new(2.1, 4.5, 1.0));
         self.renderer.set_model(self.truck_shadow, shadow_m);
+        // Glowing 3D headlights and red tail/brake lights on the player truck
+        let body_m = v.model();
+        let show_lights = self.headlights || self.day_hour < 6.5 || self.day_hour >= 19.5;
+        let braking = v.last.is_some_and(|o| o.drive_force < -100.0);
+        let head_rot = Mat4::from_rotation_z(v.heading) * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2);
+        for (i, sx) in [-0.95f32, 0.95].into_iter().enumerate() {
+            let hp = body_m.transform_point3(Vec3::new(sx, 3.1, 0.35));
+            self.renderer.set_visible(self.head_glows[i], show_lights);
+            self.renderer.set_model(self.head_glows[i], Mat4::from_translation(hp) * head_rot * Mat4::from_scale(Vec3::splat(0.55)));
+            let bp = body_m.transform_point3(Vec3::new(sx * 0.92, -3.55, 0.25));
+            let b_scale = if braking { 0.62 } else { 0.38 };
+            self.renderer.set_visible(self.brake_glows[i], show_lights || braking);
+            self.renderer.set_model(self.brake_glows[i], Mat4::from_translation(bp) * head_rot * Mat4::from_scale(Vec3::splat(b_scale)));
+        }
         for (k, p) in self.world.vehicle.traffic().into_iter().enumerate() {
             let objects = &mut self.traffic_objects[k];
             for ids in objects.values() {
@@ -1289,6 +1307,14 @@ impl ApplicationHandler for App {
                         if code == KeyCode::Escape {
                             if let Some(g) = self.gfx.as_mut() {
                                 g.game.menu_mode = Some(menu::MODE_PAUSE);
+                                g.game.shown_menu = None;
+                                g.game.menu_buttons = Default::default();
+                                self.keys.clear();
+                            }
+                        }
+                        if code == KeyCode::Tab {
+                            if let Some(g) = self.gfx.as_mut() {
+                                g.game.menu_mode = Some(menu::MODE_MAP);
                                 g.game.shown_menu = None;
                                 g.game.menu_buttons = Default::default();
                                 self.keys.clear();

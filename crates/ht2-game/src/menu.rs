@@ -592,8 +592,134 @@ fn draw_submenu(game: &Path, mode: u32, size: (u32, u32), input: Option<&Buttons
     Ok(rgba)
 }
 
+fn draw_world_map(game: &Path, size: (u32, u32), world: Option<&ht2_sim::world::World>, input: Option<&Buttons>) -> Result<Vec<u8>, String> {
+    let (w, h) = size;
+    let mut rgba = vec![0u8; w as usize * h as usize * 4];
+    for px in rgba.chunks_exact_mut(4) {
+        px.copy_from_slice(&[14, 22, 32, 255]);
+    }
+    let put_px = |rgba: &mut [u8], x: i32, y: i32, c: [u8; 4]| {
+        if x >= 0 && y >= 0 && x < w as i32 && y < h as i32 {
+            let i = (y as usize * w as usize + x as usize) * 4;
+            rgba[i..i + 4].copy_from_slice(&c);
+        }
+    };
+    let draw_line = |rgba: &mut [u8], x0: i32, y0: i32, x1: i32, y1: i32, c: [u8; 4]| {
+        let steps = ((x1 - x0).abs().max((y1 - y0).abs())).max(1);
+        for s in 0..=steps {
+            let x = x0 + (x1 - x0) * s / steps;
+            let y = y0 + (y1 - y0) * s / steps;
+            put_px(rgba, x, y, c);
+            put_px(rgba, x + 1, y, c);
+        }
+    };
+    let draw_dot = |rgba: &mut [u8], cx: i32, cy: i32, r: i32, c: [u8; 4]| {
+        for dy in -r..=r {
+            for dx in -r..=r {
+                if dx * dx + dy * dy <= r * r {
+                    put_px(rgba, cx + dx, cy + dy, c);
+                }
+            }
+        }
+    };
+    let data = std::fs::read(game.join("MENU.FON")).map_err(|e| e.to_string())?;
+    let font = ht2_formats::font::Font::parse(&data).map_err(|e| e.to_string())?;
+    let draw_text = |rgba: &mut [u8], text: &str, cx: i32, y: i32, color: [u8; 4]| {
+        let bytes = to_cp1251(text);
+        let tw = font.text_width(&bytes, true) as i32;
+        let mask = font.draw_mask((w as u16, h as u16), (cx - tw / 2, y), tw + 2, &bytes, true);
+        for (px, m) in rgba.chunks_exact_mut(4).zip(mask) {
+            if m != 0 {
+                px.copy_from_slice(&color);
+            }
+        }
+    };
+    // Gold border around map area
+    let pad_x = 40i32;
+    let pad_top = 64i32;
+    let pad_bot = 104i32;
+    let mw = (w as i32 - pad_x * 2).max(100);
+    let mh = (h as i32 - pad_top - pad_bot).max(100);
+    for x in pad_x..pad_x + mw {
+        put_px(&mut rgba, x, pad_top, [210, 170, 75, 255]);
+        put_px(&mut rgba, x, pad_top + mh, [210, 170, 75, 255]);
+    }
+    for y in pad_top..=pad_top + mh {
+        put_px(&mut rgba, pad_x, y, [210, 170, 75, 255]);
+        put_px(&mut rgba, pad_x + mw, y, [210, 170, 75, 255]);
+    }
+    draw_text(&mut rgba, "КАРТА ОБЛАСТИ (TAB)", w as i32 / 2, 22, [255, 225, 130, 255]);
+
+    if let Some(world) = world {
+        let (mut min_x, mut max_x) = (f64::MAX, f64::MIN);
+        let (mut min_y, mut max_y) = (f64::MAX, f64::MIN);
+        for n in &world.net.nodes {
+            min_x = min_x.min(n.pos[0]);
+            max_x = max_x.max(n.pos[0]);
+            min_y = min_y.min(n.pos[1]);
+            max_y = max_y.max(n.pos[1]);
+        }
+        let span_x = (max_x - min_x).max(1.0);
+        let span_y = (max_y - min_y).max(1.0);
+        let scale = ((mw - 32) as f64 / span_x).min((mh - 32) as f64 / span_y);
+        let ox = pad_x + (mw - (span_x * scale) as i32) / 2;
+        let oy = pad_top + (mh - (span_y * scale) as i32) / 2;
+        let to_px = |wx: f64, wy: f64| -> (i32, i32) {
+            (ox + ((wx - min_x) * scale) as i32, oy + ((max_y - wy) * scale) as i32)
+        };
+        // Draw all 984 roads of ENV
+        for r in &world.net.roads {
+            let (Some(a), Some(b)) = (world.net.nodes.get(r.start), world.net.nodes.get(r.end)) else { continue };
+            let (x0, y0) = to_px(a.pos[0], a.pos[1]);
+            let (x1, y1) = to_px(b.pos[0], b.pos[1]);
+            draw_line(&mut rgba, x0, y0, x1, y1, [140, 160, 180, 255]);
+        }
+        // Draw AI traffic and police
+        for p in &world.players {
+            if p.kind == 0 || p.kind == 1 {
+                continue;
+            }
+            let (px, py) = to_px(p.last_pos[0], p.last_pos[1]);
+            let col = if p.kind == 5 { [255, 65, 75, 255] } else { [245, 205, 60, 255] };
+            draw_dot(&mut rgba, px, py, if p.kind == 5 { 4 } else { 2 }, col);
+        }
+        // Draw towns
+        for t in &world.towns {
+            if let Some((node_name, _)) = t.nodes.first() {
+                if let Some(n) = world.net.nodes.iter().find(|n| n.name == *node_name) {
+                    let (tx, ty) = to_px(n.pos[0], n.pos[1]);
+                    draw_dot(&mut rgba, tx, ty, 5, [255, 165, 45, 255]);
+                    let short = t.id.strip_prefix("TOWN_").unwrap_or(&t.id);
+                    draw_text(&mut rgba, short, tx, ty - 18, [255, 235, 175, 255]);
+                }
+            }
+        }
+        // Draw player position
+        if let Some(hp) = world.human_pos {
+            let (px, py) = to_px(hp[0], hp[1]);
+            draw_dot(&mut rgba, px, py, 7, [60, 255, 90, 255]);
+            draw_dot(&mut rgba, px, py, 3, [255, 255, 255, 255]);
+        }
+    }
+    let rects = button_rects(game, MODE_MAP, 16, size)?;
+    let selected = input.map_or(0, |b| b.selected);
+    let (x0, y0, x1, y1) = rects[0];
+    let active = selected == 0;
+    for y in y0.max(0) as usize..y1.min(h as i32) as usize {
+        for x in x0.max(0) as usize..x1.min(w as i32) as usize {
+            let d = (y * w as usize + x) * 4;
+            rgba[d + 1] = rgba[d + 1].saturating_add(if active { 80 } else { 30 });
+        }
+    }
+    draw_text(&mut rgba, "НАЗАД", (x0 + x1) / 2, y0 + 11, [100, 255, 100, 255]);
+    Ok(rgba)
+}
+
 pub fn screen_input(game: &Path, mode: u32, family: u32, size: (u32, u32),
     world: Option<&ht2_sim::world::World>, input: Option<&Buttons>) -> Result<Vec<u8>, String> {
+    if mode == MODE_MAP {
+        return draw_world_map(game, size, world, input);
+    }
     if mode == MODE_DRIVER || mode == MODE_CONTROLS || mode == MODE_EXIT {
         return draw_submenu(game, mode, size, input);
     }
