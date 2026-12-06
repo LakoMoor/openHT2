@@ -332,48 +332,35 @@ fn load_world(dir: &Path, map: &str, truck: Option<&str>) -> Result<World, Strin
 /// The 2D layer (stand-in for the original's interface): the instruments at the bottom right
 /// and the keys at the top left.
 fn hud(v: &Vehicle, roads: &ht2_sim::road::RoadNet, size: (u32, u32), cab: bool, show_minimap: bool) -> Vec<ht2_render::hud::Rect> {
-    use ht2_render::hud::{text, text_width, Rect};
+    use ht2_render::hud::{text, Rect};
     let mut out = Vec::new();
-    let (w, h) = (size.0 as f32, size.1 as f32);
+    let (_w, h) = (size.0 as f32, size.1 as f32);
     let k = (h / 480.0).max(1.0).floor();
     let white = [1.0, 1.0, 1.0, 1.0];
-    let amber = [1.0, 0.75, 0.2, 1.0];
+    let amber = [1.0, 0.78, 0.25, 1.0];
     let gear = match v.gear { 0 => "R".to_string(), 1 => "N".to_string(), g => (g - 1).to_string() };
-    let speed = format!("{:.0}", (v.speed * 3.6).abs());
-    let lines = [format!("GEAR {gear}"), format!("RPM {:.0}", v.rpm()), format!("FUEL {:.0} L", v.fuel), format!("ODO {:.2} KM", v.odometer_km())];
-    let pw = 160.0 * k;
-    let ph = 108.0 * k;
-    let (px, py) = (w - pw - 12.0 * k, h - ph - 12.0 * k);
-    out.push(Rect { x: px, y: py, w: pw, h: ph, color: [0.0, 0.0, 0.0, 0.55] });
-    let big = 4.0 * k;
-    text(&mut out, &speed, px + pw - 10.0 * k - text_width(&speed, big) - text_width(" KM/H", k), py + 8.0 * k, big, amber);
-    text(&mut out, " KM/H", px + pw - 10.0 * k - text_width(" KM/H", k), py + 8.0 * k + 21.0 * k, k, white);
-    for (i, l) in lines.iter().enumerate() {
-        text(&mut out, l, px + 10.0 * k, py + 42.0 * k + i as f32 * 15.0 * k, 2.0 * k * 0.5 + k * 0.5, white);
-    }
     if let Some(info) = v.hud_info() {
         let green = [0.35, 1.0, 0.45, 1.0];
         let red = [1.0, 0.3, 0.25, 1.0];
         let econ = [
-            (format!("CASH  ${:.0}", info.money), amber),
-            (format!("SHARE {:.1}%  CARGO {}", info.share_pct, info.loads), white),
+            (format!("${:.0}  G:{gear}  CARGO:{}", info.money, info.loads), amber),
             (
                 if info.wanted {
                     "POLICE: WANTED".to_string()
                 } else if info.radar_lamp > 0 {
-                    format!("RADAR: LVL {}", info.radar_lamp)
+                    format!("RADAR LVL {}", info.radar_lamp)
                 } else {
-                    format!("POLICE: CLEAR  HITS {}", info.contacts)
+                    format!("SHARE {:.1}%  ODO {:.1} KM", info.share_pct, v.odometer_km())
                 },
-                if info.wanted || info.radar_lamp > 0 { red } else { green },
+                if info.wanted || info.radar_lamp > 0 { red } else if info.loads > 0 { green } else { white },
             ),
         ];
-        let ew = 195.0 * k;
-        let eh = 62.0 * k;
-        let (ex, ey) = (12.0 * k, h - eh - 12.0 * k);
-        out.push(Rect { x: ex, y: ey, w: ew, h: eh, color: [0.0, 0.0, 0.0, 0.55] });
+        let ew = 188.0 * k;
+        let eh = 40.0 * k;
+        let (ex, ey) = (10.0 * k, h - eh - 10.0 * k);
+        out.push(Rect { x: ex, y: ey, w: ew, h: eh, color: [0.0, 0.0, 0.0, 0.42] });
         for (i, (line, col)) in econ.iter().enumerate() {
-            text(&mut out, line, ex + 10.0 * k, ey + 10.0 * k + i as f32 * 16.0 * k, 1.5 * k, *col);
+            text(&mut out, line, ex + 8.0 * k, ey + 8.0 * k + i as f32 * 14.0 * k, 1.35 * k, *col);
         }
     }
     let _ = cab;
@@ -619,7 +606,7 @@ fn run() -> Result<(), String> {
         }
         None => {
             let event_loop = EventLoop::new().map_err(|e| e.to_string())?;
-            let mut app = App { instance, world: Some(world), gfx: None, keys: HashSet::new(), last: Instant::now(), acc: 0.0, cab: true, show_minimap: true };
+            let mut app = App { instance, world: Some(world), gfx: None, keys: HashSet::new(), last: Instant::now(), acc: 0.0, cam_mode: 0, show_minimap: true };
             event_loop.run_app(&mut app).map_err(|e| e.to_string())
         }
     }
@@ -723,8 +710,14 @@ impl Game {
         let cam_pos = v.pos - fwd * 14.0 + Vec3::Z * 5.0;
         let head_pos = v.pos + fwd * 2.5 + Vec3::Z * 1.4;
         let head_dir = (fwd - Vec3::Z * 0.14).normalize();
-        let fog_start = s.fog_near.max(85.0);
-        let fog_end = s.fog_far.max(fog_start + 180.0);
+        let fog_start = s.fog_near.clamp(75.0, 115.0);
+        let fog_end = s.fog_far.clamp(fog_start + 170.0, 440.0);
+        // Slightly soften the bright daytime sky tint into realistic atmospheric horizon haze.
+        let fog_color = [
+            s.sun_sky[0] * 0.86 + sun_color[0] * 0.14,
+            s.sun_sky[1] * 0.86 + sun_color[1] * 0.14,
+            s.sun_sky[2] * 0.86 + sun_color[2] * 0.14,
+        ];
         let angle = ((h - 6.0) / 12.0 * std::f32::consts::PI).clamp(0.15, std::f32::consts::PI - 0.15);
         let sun_dir = Vec3::new(angle.cos() * 0.75, 0.35, angle.sin().max(0.25)).normalize();
         if let Some(sky_id) = self.sky_dome {
@@ -732,7 +725,7 @@ impl Game {
             self.renderer.set_model(sky_id, sky_m);
         }
         self.renderer.set_environment(EnvParams {
-            fog_color: s.sun_sky,
+            fog_color,
             fog_start,
             sun_color,
             fog_end,
@@ -961,8 +954,12 @@ impl Game {
         if mirrors {
             ui.render_mirrors(&mut self.renderer, v.pos, v.forward());
         }
-        let alert = v.hud_info().is_some_and(|i| i.wanted || i.loads > 0);
-        let sprites = ui.build_sprites(size, mirrors, cab, v.speed * 3.6, self.day_hour, alert);
+        let info = v.hud_info();
+        let alert = info.as_ref().is_some_and(|i| i.wanted || i.loads > 0);
+        let radar_active = info.as_ref().is_some_and(|i| i.wanted || i.radar_lamp > 0);
+        let tank = self.world.models.techs.iter().find(|t| t.index == v.params.record).map_or(260.0, |t| t.tank);
+        let fuel_frac = (v.fuel / tank.max(1.0)).clamp(0.0, 1.0);
+        let sprites = ui.build_sprites(size, mirrors, cab, v.speed * 3.6, fuel_frac, radar_active, self.day_hour, alert);
         self.renderer.set_sprites(sprites);
     }
 
@@ -1057,7 +1054,8 @@ struct App {
     last: Instant,
     acc: f32,
     /// C switches between the chase and the cab view.
-    cab: bool,
+    /// Camera mode cycled by C: 0 = 3D cab, 1 = classic chase, 2 = bumper/hood, 3 = far chase.
+    cam_mode: u8,
     /// M toggles the RoadNet minimap overlay.
     show_minimap: bool,
 }
@@ -1386,7 +1384,7 @@ impl ApplicationHandler for App {
                             }
                         }
                         if code == KeyCode::KeyC {
-                            self.cab = !self.cab;
+                            self.cam_mode = (self.cam_mode + 1) % 4;
                         }
                         if code == KeyCode::KeyM {
                             self.show_minimap = !self.show_minimap;
@@ -1448,16 +1446,31 @@ impl ApplicationHandler for App {
                         if let Some(sound) = &mut g.game.engine_sound { if let Err(e) = sound.update(true, rpm, input.throttle) { eprintln!("engine sound: {e}"); g.game.engine_sound = None; } }
                     }
                 }
+                let is_cab = self.cam_mode == 0;
                 g.game.place_truck();
-                g.game.place_cockpit(self.cab);
+                g.game.place_cockpit(is_cab);
                 match g.surface.get_current_texture() {
                     Ok(frame) => {
                         let view = frame.texture.create_view(&Default::default());
                         let size = (g.config.width, g.config.height);
-                        let vp = if self.cab { cab_view_proj(&g.game.world.vehicle, g.game.world.truck.cab_eye,g.game.world.truck.cab_tilt, size) } else { chase_from_ground(g.game.world.vehicle.pos, g.game.world.vehicle.forward(), &g.game.world.ground, size) };
+                        let v = &g.game.world.vehicle;
+                        let vp = match self.cam_mode {
+                            0 => cab_view_proj(v, g.game.world.truck.cab_eye, g.game.world.truck.cab_tilt, size),
+                            2 => {
+                                let fwd = v.forward().with_z(0.0).normalize_or(Vec3::Y);
+                                let eye = v.pos + fwd * 3.2 + Vec3::Z * 1.4;
+                                camera::from_pose(eye, eye + fwd * 25.0, Vec3::Z, size)
+                            }
+                            3 => {
+                                let fwd = v.forward().with_z(0.0).normalize_or(Vec3::Y);
+                                let eye = v.pos - fwd * 25.0 + Vec3::Z * 7.2;
+                                camera::from_pose(eye, v.pos + fwd * 4.0 + Vec3::Z * 1.8, Vec3::Z, size)
+                            }
+                            _ => chase_from_ground(v.pos, v.forward(), &g.game.world.ground, size),
+                        };
                         g.game.place_effects(vp.combined());
-                        g.game.update_hud_ui(size, self.cab);
-                        g.game.renderer.set_hud(if self.cab && g.game.cockpit.is_some(){Vec::new()}else{hud(&g.game.world.vehicle, &g.game.world.ground.roads, size, self.cab, self.show_minimap)});
+                        g.game.update_hud_ui(size, is_cab);
+                        g.game.renderer.set_hud(if is_cab && g.game.cockpit.is_some(){Vec::new()}else{hud(&g.game.world.vehicle, &g.game.world.ground.roads, size, is_cab, self.show_minimap)});
                         g.game.renderer.draw_original_view(&view,size,&vp.view,&vp.projection,vp.viewport).expect("camera viewport must fit the surface");
                         let v = &g.game.world.vehicle;
                         let gear = match v.gear { 0 => "R".to_string(), 1 => "N".to_string(), g => (g - 1).to_string() };

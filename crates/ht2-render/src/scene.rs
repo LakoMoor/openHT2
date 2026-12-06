@@ -186,11 +186,30 @@ pub fn load_material_quads(res_path: &Path, names: &[String]) -> Result<Scene, S
         .into_iter()
         .zip(keyed)
         .map(|((mut t, _), key)| {
-            if key && t.rgba.len() >= 4 {
+            if t.rgba.len() >= 4 && t.width > 0 && t.height > 0 {
                 let k: [u8; 3] = t.rgba[..3].try_into().unwrap();
-                for px in t.rgba.chunks_exact_mut(4) {
-                    if px[..3] == k {
-                        px[3] = 0;
+                let (w, h) = (t.width as usize, t.height as usize);
+                let hw = (w as f32) * 0.5;
+                let hh = (h as f32) * 0.5;
+                for y in 0..h {
+                    for x in 0..w {
+                        let idx = (y * w + x) * 4;
+                        let px = &mut t.rgba[idx..idx + 4];
+                        if key && px[..3] == k {
+                            px[3] = 0;
+                            continue;
+                        }
+                        let nx = (x as f32 + 0.5 - hw) / hw.max(1.0);
+                        let ny = (y as f32 + 0.5 - hh) / hh.max(1.0);
+                        let r = (nx * nx + ny * ny).sqrt();
+                        let radial = ((0.95 - r) / 0.55).clamp(0.0, 1.0);
+                        let radial = radial * radial * (3.0 - 2.0 * radial);
+                        let lum = (px[0] as f32 * 0.30 + px[1] as f32 * 0.59 + px[2] as f32 * 0.11) / 255.0;
+                        let luma_a = ((lum - 0.06) / 0.38).clamp(0.0, 1.0);
+                        let orig_a = px[3] as f32 / 255.0;
+                        // Soft translucent smoke/dust alpha (max ~45%) so particles always route to pipeline_blend.
+                        let soft_a = (orig_a * radial * luma_a * 0.45).clamp(0.0, 0.48);
+                        px[3] = (soft_a * 255.0) as u8;
                     }
                 }
             }

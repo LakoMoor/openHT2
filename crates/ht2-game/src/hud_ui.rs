@@ -20,6 +20,9 @@ pub struct HudUi {
     digits: [Option<(SpriteId, u16, u16)>; 10],
     colon: Option<(SpriteId, u16, u16)>,
     moon: Option<(SpriteId, u16, u16)>,
+    fuel_icons: [Option<(SpriteId, u16, u16)>; 4],
+    radar_icon: Option<(SpriteId, u16, u16)>,
+    agear_a: Option<(SpriteId, u16, u16)>,
 }
 
 fn load_mask_sprite(renderer: &mut Renderer, res: &Res<'_>, name: &str) -> Option<(SpriteId, u16, u16)> {
@@ -29,6 +32,20 @@ fn load_mask_sprite(renderer: &mut Renderer, res: &Res<'_>, name: &str) -> Optio
                 if let Ok((w, h, rgba)) = Mask::parse_rgba(e.data, 16) {
                     let id = renderer.upload_sprite(u32::from(w), u32::from(h), &rgba);
                     return Some((id, w, h));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn load_txr_sprite(renderer: &mut Renderer, res: &Res<'_>, name: &str) -> Option<(SpriteId, u16, u16)> {
+    for s in &res.sections {
+        if let Section::Files { kind: "TEXTUREFILES", entries } = s {
+            if let Some(e) = entries.iter().find(|e| e.name().eq_ignore_ascii_case(name)) {
+                if let Ok(tex) = ht2_formats::txr::decode(e.data) {
+                    let id = renderer.upload_sprite(tex.width, tex.height, &tex.rgba);
+                    return Some((id, tex.width as u16, tex.height as u16));
                 }
             }
         }
@@ -54,6 +71,9 @@ impl HudUi {
         let pager_a = load_mask_sprite(renderer, &res, "m16\\pager_a.msk");
         let digits = std::array::from_fn(|d| load_mask_sprite(renderer, &res, &format!("m16\\big{d}.msk")));
         let colon = load_mask_sprite(renderer, &res, "m16\\colon.msk");
+        let fuel_icons = std::array::from_fn(|i| load_mask_sprite(renderer, &res, &format!("m_16\\I_fuel{i}.msk")));
+        let radar_icon = load_mask_sprite(renderer, &res, "m_16\\up_radar_1.msk");
+        let agear_a = load_txr_sprite(renderer, &res, "m_16\\agear_a.txr");
         let moon = (|| -> Option<(SpriteId, u16, u16)> {
             let cbytes = std::fs::read(game_dir.join("COMMON").join("COMMON.RES")).ok()?;
             let cres = Res::parse(&cbytes).ok()?;
@@ -93,6 +113,9 @@ impl HudUi {
             digits,
             colon,
             moon,
+            fuel_icons,
+            radar_icon,
+            agear_a,
         })
     }
 
@@ -116,13 +139,15 @@ impl HudUi {
         renderer.render_mirror(self.mirror_top_rt, top_vp);
     }
 
-    /// Build 2D UI sprites for mirrors, pager, game clock, and large speed digits.
+    /// Build 2D UI sprites for mirrors, pager, game clock, external vtrpanel dashboard, and indicators.
     pub fn build_sprites(
         &self,
         size: (u32, u32),
         show_mirrors: bool,
         cab: bool,
         speed_kmh: f32,
+        fuel_frac: f32,
+        radar_active: bool,
         day_hour: f32,
         pager_alert: bool,
     ) -> Vec<UiSprite> {
@@ -192,7 +217,51 @@ impl HudUi {
                 cx += sw + 2.0 * scale;
             }
         }
-        let _ = (cab, speed_kmh, h);
+        // Original police radar indicator next to the pager when active
+        if radar_active {
+            if let Some((id, rw, rh)) = self.radar_icon {
+                let sw = f32::from(rw) * 1.15 * scale;
+                let sh = f32::from(rh) * 1.15 * scale;
+                out.push(UiSprite { sprite: id, x: w * 0.5 + 115.0 * scale, y: 12.0 * scale, w: sw, h: sh, flip_x: false });
+            }
+        }
+
+        // Original external digital HUD cluster at bottom-right: big0..9 speed + fuel icon + auto-gear badge
+        if !cab {
+            let spd = (speed_kmh.abs().round() as u32).min(999);
+            let spd_str = format!("{spd:03}");
+            let mut sx = w - 138.0 * scale;
+            let sy = h - 42.0 * scale;
+            for ch in spd_str.chars() {
+                if let Some((did, dw, dh)) = self.digits[(ch as u8 - b'0') as usize] {
+                    let sw = f32::from(dw) * 1.9 * scale;
+                    let sh = f32::from(dh) * 1.9 * scale;
+                    out.push(UiSprite { sprite: did, x: sx, y: sy, w: sw, h: sh, flip_x: false });
+                    sx += sw + 3.0 * scale;
+                }
+            }
+            let fi = ((fuel_frac.clamp(0.0, 1.0) * 3.0).round() as usize).min(3);
+            if let Some((fid, fw, fh)) = self.fuel_icons[fi] {
+                out.push(UiSprite {
+                    sprite: fid,
+                    x: w - 42.0 * scale,
+                    y: h - 72.0 * scale,
+                    w: f32::from(fw) * 1.1 * scale,
+                    h: f32::from(fh) * 1.1 * scale,
+                    flip_x: false,
+                });
+            }
+            if let Some((gid, gw, gh)) = self.agear_a {
+                out.push(UiSprite {
+                    sprite: gid,
+                    x: w - 42.0 * scale,
+                    y: h - 38.0 * scale,
+                    w: f32::from(gw) * 1.15 * scale,
+                    h: f32::from(gh) * 1.15 * scale,
+                    flip_x: false,
+                });
+            }
+        }
 
         out
     }

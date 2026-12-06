@@ -384,6 +384,7 @@ pub struct PlayerHudInfo {
     pub loads: usize,
     pub wanted: bool,
     pub radar_lamp: u8,
+    #[allow(dead_code)]
     pub contacts: u64,
 }
 

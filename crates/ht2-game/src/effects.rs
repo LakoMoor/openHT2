@@ -105,7 +105,7 @@ fn fill_scene(m: &mut Mem) -> u32 {
         m.set_f32(0x697a10 + k as u32 * 12, w[0]);
     }
     m.set_f32(0x6978cc, 0.0);
-    for (o, v) in [(0x697a10, [-1.1, -3.0, 2.6]), (0x697a1c, [1.1, -3.0, 2.6])] {
+    for (o, v) in [(0x697a10, [-0.95, -2.0, 0.65]), (0x697a1c, [0.95, -2.0, 0.65])] {
         set(m, o, &v);
     }
     m.set_f32(0x6979f8, -100.0);
@@ -114,7 +114,7 @@ fn fill_scene(m: &mut Mem) -> u32 {
     for (o, v) in [(0x697dc4, 5.0), (0x697dc8, 6.0), (0x697dcc, 6.0), (0x697dd0, -5.0), (0x697dd4, -6.0), (0x697dd8, 0.0)] {
         m.set_f32(o, v);
     }
-    for (o, v) in [(0x697fd8, 1.05), (0x697fdc, -0.6), (0x697fe0, 0.55)] {
+    for (o, v) in [(0x697fd8, 0.95), (0x697fdc, -1.6), (0x697fe0, 0.55)] {
         m.set_f32(o, v);
     }
     let owner = m.alloc(0x4000);
