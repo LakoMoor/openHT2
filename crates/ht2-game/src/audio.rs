@@ -312,3 +312,26 @@ impl EngineSound {
         Ok(())
     }
 }
+
+/// One-shot sound effect player (refuel, repair, order accepted/delivered).
+#[cfg(windows)]
+pub struct OneShotSound {
+    sample: ht2_formats::avi::PcmAudio,
+    active: Option<Playback>,
+}
+#[cfg(windows)]
+impl OneShotSound {
+    pub fn load(game: &std::path::Path, entry_name: &str) -> Result<Self, String> {
+        Ok(Self { sample: load_common_sound(game, entry_name)?, active: None })
+    }
+    pub fn trigger(&mut self) -> Result<(), String> {
+        self.active = None;
+        let samples = self.sample.samples.iter().map(|&v| (f32::from(v) * 0.65) as i16).collect();
+        self.active = Some(Playback::play(ht2_formats::avi::PcmAudio {
+            channels: self.sample.channels,
+            sample_rate: self.sample.sample_rate,
+            samples,
+        })?);
+        Ok(())
+    }
+}

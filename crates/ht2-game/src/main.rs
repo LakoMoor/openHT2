@@ -639,6 +639,12 @@ struct Game {
     horn_sound: Option<audio::HornSound>,
     #[cfg(windows)]
     engine_sound: Option<audio::EngineSound>,
+    #[cfg(windows)]
+    refuel_sfx: Option<audio::OneShotSound>,
+    #[cfg(windows)]
+    repair_sfx: Option<audio::OneShotSound>,
+    #[cfg(windows)]
+    order_sfx: Option<audio::OneShotSound>,
     movie: Option<movie::Player>,
     movie_mode: Option<u32>,
     menu_mode: Option<u32>,
@@ -827,11 +833,17 @@ impl Game {
         let horn_sound = match audio::HornSound::load(&world.game_dir) { Ok(s) => Some(s), Err(e) => { eprintln!("horn sound: {e}"); None } };
         #[cfg(windows)]
         let engine_sound = match audio::EngineSound::load(&world.game_dir) { Ok(s) => Some(s), Err(e) => { eprintln!("engine sound: {e}"); None } };
+        #[cfg(windows)]
+        let refuel_sfx = audio::OneShotSound::load(&world.game_dir, "snd\\refuel.wav").ok();
+        #[cfg(windows)]
+        let repair_sfx = audio::OneShotSound::load(&world.game_dir, "snd\\repair.wav").ok();
+        #[cfg(windows)]
+        let order_sfx = audio::OneShotSound::load(&world.game_dir, "snd\\order.wav").ok();
         let effects=match effects::Effects::load(&mut renderer,&world.game_dir){Ok(e)=>Some(e),Err(e)=>{eprintln!("effects: {e}");None}};
         let weather = fs::read_to_string(world.game_dir.join("WEATHER.INI"))
             .map(|s| ht2_formats::weather::WeatherFile::parse(&s))
             .unwrap_or_else(|_| ht2_formats::weather::WeatherFile::parse(""));
-        let mut game = Game { effects,cockpit,#[cfg(windows)] radar_sound,#[cfg(windows)] horn_sound,#[cfg(windows)] engine_sound,renderer, textures, truck_objects, trucks: HashMap::new(), traffic_objects, weather, day_hour: 10.0, headlights: false, world, movie: None, movie_mode: None, menu_mode: None, shown_menu: None, menu_buttons: Default::default(), action_index: 0, media_error: None };
+        let mut game = Game { effects,cockpit,#[cfg(windows)] radar_sound,#[cfg(windows)] horn_sound,#[cfg(windows)] engine_sound,#[cfg(windows)] refuel_sfx,#[cfg(windows)] repair_sfx,#[cfg(windows)] order_sfx,renderer, textures, truck_objects, trucks: HashMap::new(), traffic_objects, weather, day_hour: 10.0, headlights: false, world, movie: None, movie_mode: None, menu_mode: None, shown_menu: None, menu_buttons: Default::default(), action_index: 0, media_error: None };
         game.update_sky(0.0);
         game.place_truck();
         game
@@ -1086,6 +1098,26 @@ impl ApplicationHandler for App {
                                 let n = g.game.world.vehicle.deliver_orders();
                                 if n > 0 {
                                     println!("delivered {n} order(s)");
+                                    #[cfg(windows)]
+                                    if let Some(sfx) = &mut g.game.order_sfx { let _ = sfx.trigger(); }
+                                }
+                            }
+                        }
+                        if code == KeyCode::F4 {
+                            if let Some(g) = self.gfx.as_mut() {
+                                if let Some((litres, cost)) = g.game.world.vehicle.refuel() {
+                                    println!("refueled +{litres:.1} L for ${cost:.0}");
+                                    #[cfg(windows)]
+                                    if let Some(sfx) = &mut g.game.refuel_sfx { let _ = sfx.trigger(); }
+                                }
+                            }
+                        }
+                        if code == KeyCode::F6 {
+                            if let Some(g) = self.gfx.as_mut() {
+                                if let Some(cost) = g.game.world.vehicle.repair() {
+                                    println!("repaired truck for ${cost:.0}");
+                                    #[cfg(windows)]
+                                    if let Some(sfx) = &mut g.game.repair_sfx { let _ = sfx.trigger(); }
                                 }
                             }
                         }

@@ -211,6 +211,18 @@ impl Vehicle {
         self.sim.as_mut().map_or(0, SimCar::deliver_orders)
     }
 
+    pub fn refuel(&mut self) -> Option<(f32, f64)> {
+        let res = self.sim.as_mut()?.refuel()?;
+        if let Some(s) = &self.sim {
+            self.fuel = s.fuel();
+        }
+        Some(res)
+    }
+
+    pub fn repair(&mut self) -> Option<f64> {
+        self.sim.as_mut()?.repair()
+    }
+
     /// Copy the state of the ported vehicle into the fields the rest of the game reads.
     fn sync(&mut self) {
         let Some(s) = &self.sim else { return };

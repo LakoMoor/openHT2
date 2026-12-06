@@ -253,6 +253,35 @@ mod mode_integration_tests {
         assert_eq!(car.hud_info().unwrap().loads, 0);
         assert!(car.hud_info().unwrap().money > money0, "delivering order should pay money");
     }
+
+    #[test]
+    #[ignore = "requires HT2_GAME installed game data"]
+    fn player_can_refuel_and_repair_on_env() {
+        let game = std::path::PathBuf::from(std::env::var("HT2_GAME").expect("HT2_GAME"));
+        let world = crate::load_world(&game, "ENV", None).unwrap();
+        let net = &world.ground.roads;
+        let params = &world.truck.params;
+        let data = std::fs::read(game.join("vehicle.tech")).unwrap();
+        let start = world.spawn.0 + Vec3::Z * world.spawn.2;
+        let mut car = SimCar::new(&data, params.record, &params.wheel_nodes, &params.add_nodes, &world.ground, start, world.spawn.1).unwrap();
+        let place = net.nearest([start.x as f64, start.y as f64, start.z as f64]).unwrap();
+        let ai_world = ht2_sim::world::World::new_game(&game, &game.join("ENV"), net.clone(), 1.0, Some(ht2_sim::road::Spot::Road(place)));
+        car.set_ai_world(ai_world, 1, &[]);
+        // Drain half the tank and record a collision hit.
+        car.set_fuel_fraction(0.5);
+        let half_fuel = car.fuel();
+        car.vehicle_contacts = 2;
+        let money0 = car.hud_info().unwrap().money;
+        let (added, fuel_cost) = car.refuel().expect("refuel should succeed when tank is half empty");
+        assert!(added > 10.0 && fuel_cost > 0.0);
+        assert!(car.fuel() > half_fuel + 10.0);
+        assert!(car.hud_info().unwrap().money < money0);
+        let money1 = car.hud_info().unwrap().money;
+        let rep_cost = car.repair().expect("repair should succeed after hits");
+        assert!(rep_cost > 0.0);
+        assert_eq!(car.hud_info().unwrap().contacts, 0);
+        assert!(car.hud_info().unwrap().money < money1);
+    }
 }
 
 use crate::ground::Ground;
@@ -617,6 +646,51 @@ impl SimCar {
             w.update_rating();
         }
         delivered
+    }
+
+    #[allow(dead_code)]
+    pub fn fuel_fraction(&self) -> f32 {
+        self.m.f32(CAR + 0x3ef0 + 0x24)
+    }
+
+    pub fn set_fuel_fraction(&mut self, t: f32) {
+        self.m.set_f32(CAR + 0x3ef0 + 0x24, t.clamp(0.0, 1.0));
+    }
+
+    /// Top up the fuel tank (`CAR + 0x3ef0`) to 100%, charging `$2/L` from the player's `World` balance.
+    pub fn refuel(&mut self) -> Option<(f32, f64)> {
+        let cur = self.fuel();
+        let lvl = self.m.i32(CAR + 0x3ef0 + 0x28).clamp(0, 2) as u32;
+        let cap = self.m.f32(CAR + 0x3ef0 + 0xc + lvl * 4);
+        let need = (cap - cur).max(0.0);
+        if need < 0.5 {
+            return None;
+        }
+        let cost = (need as f64) * 2.0;
+        let w = self.ai_world.as_mut()?;
+        let human = w.players.iter().position(|p| p.kind == 1)?;
+        if w.players[human].money < cost {
+            return None;
+        }
+        w.players[human].money -= cost;
+        self.set_fuel_fraction(1.0);
+        Some((need, cost))
+    }
+
+    /// Repair vehicle wear and reset recorded collision hits, charging `$250` from the player's balance.
+    pub fn repair(&mut self) -> Option<f64> {
+        if self.vehicle_contacts == 0 {
+            return None;
+        }
+        let cost = 250.0;
+        let w = self.ai_world.as_mut()?;
+        let human = w.players.iter().position(|p| p.kind == 1)?;
+        if w.players[human].money < cost {
+            return None;
+        }
+        w.players[human].money -= cost;
+        self.vehicle_contacts = 0;
+        Some(cost)
     }
 
     /// Resolve vehicle-to-vehicle overlaps between active bodies (player and traffic) using the
