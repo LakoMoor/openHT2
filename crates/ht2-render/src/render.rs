@@ -96,7 +96,9 @@ fn shade(base: vec3<f32>, world_pos: vec3<f32>, world_normal: vec3<f32>, soft_no
 }
 
 @fragment fn fs_sky(i: VOut) -> @location(0) vec4<f32> {
-    let c = textureSample(tex, smp, i.uv + env.sky_uv) * tint;
+    let raw_u = fract(i.uv.x + env.sky_uv.x);
+    let mirror_u = 1.0 - abs(raw_u * 2.0 - 1.0);
+    let c = textureSample(tex, smp, vec2<f32>(mirror_u, i.uv.y + env.sky_uv.y)) * tint;
     let dir = normalize(i.world_pos - env.cam_pos);
     let horizon = clamp(dir.z * 3.5 + 0.15, 0.0, 1.0);
     let sky_lit = c.rgb * mix(env.sun_color, vec3<f32>(1.0, 1.0, 1.0), 0.18);

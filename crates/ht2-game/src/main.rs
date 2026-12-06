@@ -19,6 +19,7 @@ mod particle_runtime;
 #[allow(dead_code)]
 mod particles;
 mod effects;
+mod hud_ui;
 mod minimap;
 
 use glam::{Mat4, Vec3};
@@ -570,6 +571,7 @@ fn run() -> Result<(), String> {
                         game.place_cockpit(cockpit_visible);
                         game.place_effects(vp);
                         game.update_sky(0.0);
+                        game.update_hud_ui(size, cockpit_visible);
                         game.renderer.set_hud(if cockpit_visible && game.cockpit.is_some() { Vec::new() } else { hud(&game.world.vehicle, &game.world.ground.roads, size, cab, true) });
                         let rgba = game.renderer.screenshot(size, vp);
                         save_png(&dir.join(format!("frame_{frame_idx:04}.png")), size, &rgba)?;
@@ -606,6 +608,7 @@ fn run() -> Result<(), String> {
             game.place_cockpit(cockpit_visible);
             game.place_effects(vp);
             game.update_sky(0.0);
+            game.update_hud_ui(size, cockpit_visible);
             println!("live particles: {}", game.effects.as_ref().map_or(0, |e| e.live()));
             if let Some(e) = &game.effects { e.dump(); }
             game.renderer.set_hud(if cockpit_visible && game.cockpit.is_some() {Vec::new()}else{hud(&game.world.vehicle, &game.world.ground.roads, size, cab, true)});
@@ -625,6 +628,8 @@ fn run() -> Result<(), String> {
 struct Game {
     effects:Option<effects::Effects>,
     cockpit:Option<cockpit::Cockpit>,
+    hud_ui: Option<hud_ui::HudUi>,
+    show_mirrors: bool,
     #[cfg(windows)]
     radar_sound:Option<audio::RadarSound>,
     #[cfg(windows)]
@@ -904,10 +909,26 @@ impl Game {
         let weather = fs::read_to_string(world.game_dir.join("WEATHER.INI"))
             .map(|s| ht2_formats::weather::WeatherFile::parse(&s))
             .unwrap_or_else(|_| ht2_formats::weather::WeatherFile::parse(""));
-        let mut game = Game { effects,cockpit,#[cfg(windows)] radar_sound,#[cfg(windows)] horn_sound,#[cfg(windows)] engine_sound,#[cfg(windows)] refuel_sfx,#[cfg(windows)] repair_sfx,#[cfg(windows)] order_sfx,renderer, textures, truck_objects, truck_shadow, sky_dome, trucks: HashMap::new(), traffic_objects, weather, day_hour: 10.0, headlights: false, world, movie: None, movie_mode: None, menu_mode: None, shown_menu: None, menu_buttons: Default::default(), action_index: 0, media_error: None };
+        let hud_ui = match hud_ui::HudUi::load(&mut renderer, &world.game_dir) {
+            Ok(u) => Some(u),
+            Err(e) => { eprintln!("hud_ui: {e}"); None }
+        };
+        let mut game = Game { effects,cockpit,hud_ui,show_mirrors:true,#[cfg(windows)] radar_sound,#[cfg(windows)] horn_sound,#[cfg(windows)] engine_sound,#[cfg(windows)] refuel_sfx,#[cfg(windows)] repair_sfx,#[cfg(windows)] order_sfx,renderer, textures, truck_objects, truck_shadow, sky_dome, trucks: HashMap::new(), traffic_objects, weather, day_hour: 10.0, headlights: false, world, movie: None, movie_mode: None, menu_mode: None, shown_menu: None, menu_buttons: Default::default(), action_index: 0, media_error: None };
         game.update_sky(0.0);
         game.place_truck();
         game
+    }
+
+    fn update_hud_ui(&mut self, size: (u32, u32), cab: bool) {
+        let Some(ui) = &self.hud_ui else { return };
+        let mirrors = cab && self.show_mirrors;
+        let v = &self.world.vehicle;
+        if mirrors {
+            ui.render_mirrors(&mut self.renderer, v.pos, v.forward());
+        }
+        let alert = v.hud_info().is_some_and(|i| i.wanted || i.loads > 0);
+        let sprites = ui.build_sprites(size, mirrors, cab, v.speed * 3.6, self.day_hour, alert);
+        self.renderer.set_sprites(sprites);
     }
 
     /// Move the body and wheels to where the vehicle currently is.
@@ -1181,6 +1202,11 @@ impl ApplicationHandler for App {
                                 self.keys.clear();
                             }
                         }
+                        if code == KeyCode::F1 {
+                            if let Some(g) = self.gfx.as_mut() {
+                                g.game.show_mirrors = !g.game.show_mirrors;
+                            }
+                        }
                         if code == KeyCode::F2 {
                             if let Some(g) = self.gfx.as_mut() {
                                 g.game.menu_mode = Some(menu::MODE_ORDERS);
@@ -1298,6 +1324,7 @@ impl ApplicationHandler for App {
                         let size = (g.config.width, g.config.height);
                         let vp = if self.cab { cab_view_proj(&g.game.world.vehicle, g.game.world.truck.cab_eye,g.game.world.truck.cab_tilt, size) } else { chase_from_ground(g.game.world.vehicle.pos, g.game.world.vehicle.forward(), &g.game.world.ground, size) };
                         g.game.place_effects(vp.combined());
+                        g.game.update_hud_ui(size, self.cab);
                         g.game.renderer.set_hud(if self.cab && g.game.cockpit.is_some(){Vec::new()}else{hud(&g.game.world.vehicle, &g.game.world.ground.roads, size, self.cab, self.show_minimap)});
                         g.game.renderer.draw_original_view(&view,size,&vp.view,&vp.projection,vp.viewport).expect("camera viewport must fit the surface");
                         let v = &g.game.world.vehicle;
