@@ -657,6 +657,7 @@ struct Game {
     /// Body first, then one object per wheel.
     truck_objects: Vec<ObjectId>,
     truck_shadow: ObjectId,
+    sky_dome: Option<ObjectId>,
     /// The models of the computer vehicles, made when first needed (`None`: not in the file).
     trucks: HashMap<String, Option<Truck>>,
     /// The same objects for each computer vehicle, per model it has had.
@@ -725,6 +726,12 @@ impl Game {
         let fog_end = s.fog_far.max(fog_start + 180.0);
         let angle = ((h - 6.0) / 12.0 * std::f32::consts::PI).clamp(0.15, std::f32::consts::PI - 0.15);
         let sun_dir = Vec3::new(angle.cos() * 0.75, 0.35, angle.sin().max(0.25)).normalize();
+        if let Some(sky_id) = self.sky_dome {
+            let sky_m = Mat4::from_translation(Vec3::new(cam_pos.x, cam_pos.y, cam_pos.z - 25.0))
+                * Mat4::from_rotation_z(self.day_hour * 0.15)
+                * Mat4::from_scale(Vec3::splat(1.2));
+            self.renderer.set_model(sky_id, sky_m);
+        }
         self.renderer.set_environment(EnvParams {
             fog_color: s.sun_sky,
             fog_start,
@@ -868,6 +875,17 @@ impl Game {
         let textures = renderer.upload_textures(&world.models.assets);
         let truck_objects = renderer.add_parts(textures, &world.models.assets, &truck_parts(&world.truck));
         let truck_shadow = renderer.add_shadow_quad();
+        let sky_dome = match scene::load(&world.game_dir.join("COMMON").join("COMMON.B3D"), Some("sky_tex")) {
+            Ok(sc) => {
+                let id = renderer.add(&sc);
+                renderer.set_sky(id, true);
+                Some(id)
+            }
+            Err(e) => {
+                eprintln!("sky dome: {e}");
+                None
+            }
+        };
         let traffic_objects = world.vehicle.traffic().iter().map(|_| HashMap::new()).collect();
         let cockpit=world.models.techs.iter().find(|t|t.index==world.vehicle.params.record)
             .and_then(|t|match cockpit::Cockpit::load(&mut renderer,&world.game_dir,&t.cabin,world.models.fallback_cabin.as_deref(),t.tank){Ok(c)=>Some(c),Err(e)=>{eprintln!("cockpit: {e}");None}});
@@ -887,7 +905,7 @@ impl Game {
         let weather = fs::read_to_string(world.game_dir.join("WEATHER.INI"))
             .map(|s| ht2_formats::weather::WeatherFile::parse(&s))
             .unwrap_or_else(|_| ht2_formats::weather::WeatherFile::parse(""));
-        let mut game = Game { effects,cockpit,#[cfg(windows)] radar_sound,#[cfg(windows)] horn_sound,#[cfg(windows)] engine_sound,#[cfg(windows)] refuel_sfx,#[cfg(windows)] repair_sfx,#[cfg(windows)] order_sfx,renderer, textures, truck_objects, truck_shadow, trucks: HashMap::new(), traffic_objects, weather, day_hour: 10.0, headlights: false, world, movie: None, movie_mode: None, menu_mode: None, shown_menu: None, menu_buttons: Default::default(), action_index: 0, media_error: None };
+        let mut game = Game { effects,cockpit,#[cfg(windows)] radar_sound,#[cfg(windows)] horn_sound,#[cfg(windows)] engine_sound,#[cfg(windows)] refuel_sfx,#[cfg(windows)] repair_sfx,#[cfg(windows)] order_sfx,renderer, textures, truck_objects, truck_shadow, sky_dome, trucks: HashMap::new(), traffic_objects, weather, day_hour: 10.0, headlights: false, world, movie: None, movie_mode: None, menu_mode: None, shown_menu: None, menu_buttons: Default::default(), action_index: 0, media_error: None };
         game.update_sky(0.0);
         game.place_truck();
         game
