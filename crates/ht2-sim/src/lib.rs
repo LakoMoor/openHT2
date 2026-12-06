@@ -42,6 +42,7 @@ pub mod game_message;
 pub mod controller;
 pub mod scene_state;
 pub mod instruments;
+pub mod item_anim_hit;
 pub mod car_state;
 pub mod gauges;
 pub mod maneuver;
