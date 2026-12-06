@@ -649,7 +649,7 @@ struct Game {
     /// Body first, then one object per wheel.
     truck_objects: Vec<ObjectId>,
     truck_shadow: ObjectId,
-    sky_dome: Option<(ObjectId, f32, Vec3)>,
+    sky_dome: Option<ObjectId>,
     /// The models of the computer vehicles, made when first needed (`None`: not in the file).
     trucks: HashMap<String, Option<Truck>>,
     /// The same objects for each computer vehicle, per model it has had.
@@ -718,11 +718,8 @@ impl Game {
         let fog_end = s.fog_far.max(fog_start + 180.0);
         let angle = ((h - 6.0) / 12.0 * std::f32::consts::PI).clamp(0.15, std::f32::consts::PI - 0.15);
         let sun_dir = Vec3::new(angle.cos() * 0.75, 0.35, angle.sin().max(0.25)).normalize();
-        if let Some((sky_id, sky_scale, sky_center)) = self.sky_dome {
-            let sky_m = Mat4::from_translation(cam_pos)
-                * Mat4::from_rotation_z(self.day_hour * 0.15)
-                * Mat4::from_scale(Vec3::splat(sky_scale))
-                * Mat4::from_translation(-sky_center);
+        if let Some(sky_id) = self.sky_dome {
+            let sky_m = Mat4::from_translation(cam_pos);
             self.renderer.set_model(sky_id, sky_m);
         }
         self.renderer.set_environment(EnvParams {
@@ -738,6 +735,8 @@ impl Game {
             ambient: 0.50,
             sun_dir: sun_dir.to_array(),
             unlit: 0.0,
+            sky_uv: [0.0, -(self.day_hour * 0.06).fract()],
+            _pad2: [0.0, 0.0],
         });
     }
     fn quicksave_path() -> PathBuf {
@@ -868,28 +867,24 @@ impl Game {
         let textures = renderer.upload_textures(&world.models.assets);
         let truck_objects = renderer.add_parts(textures, &world.models.assets, &truck_parts(&world.truck));
         let truck_shadow = renderer.add_shadow_quad();
-        let sky_dome = match scene::load_assets(&world.game_dir.join("COMMON").join("COMMON.B3D")) {
-            Ok((model, mut sc)) => {
-                let batches = model.triangles_of_node("sky_tex");
-                if batches.is_empty() {
-                    eprintln!("sky dome: sky_tex empty");
-                    None
-                } else {
-                    sc.set_batches(batches);
-                    let center = Vec3::from_array(sc.center);
-                    let radius = sc.radius.max(1.0);
-                    let scale = 120.0 / radius;
-                    let id = renderer.add(&sc);
-                    renderer.set_sky(id, true);
-                    println!("sky dome: loaded COMMON.B3D sky_tex ({} batches, radius {radius:.1} -> scale {scale:.3})", sc.batches.len());
-                    Some((id, scale, Vec3::new(center.x, center.y, center.z - radius * 0.2)))
+        let sky_dome = (|| -> Option<ObjectId> {
+            let res_bytes = fs::read(world.game_dir.join("COMMON").join("COMMON.RES")).ok()?;
+            let res = ht2_formats::res::Res::parse(&res_bytes).ok()?;
+            for s in &res.sections {
+                if let ht2_formats::res::Section::Files { kind: "TEXTUREFILES", entries } = s {
+                    for target in ["txr\\sky2.txr", "txr\\sky4.txr", "txr\\sky1.txr"] {
+                        if let Some(e) = entries.iter().find(|e| e.name().eq_ignore_ascii_case(target)) {
+                            if let Ok(tex) = ht2_formats::txr::decode(e.data) {
+                                let id = renderer.add_sky_dome(tex.width, tex.height, &tex.rgba);
+                                println!("sky dome: loaded {target} ({}x{})", tex.width, tex.height);
+                                return Some(id);
+                            }
+                        }
+                    }
                 }
             }
-            Err(e) => {
-                eprintln!("sky dome: {e}");
-                None
-            }
-        };
+            None
+        })();
         let traffic_objects = world.vehicle.traffic().iter().map(|_| HashMap::new()).collect();
         let cockpit=world.models.techs.iter().find(|t|t.index==world.vehicle.params.record)
             .and_then(|t|match cockpit::Cockpit::load(&mut renderer,&world.game_dir,&t.cabin,world.models.fallback_cabin.as_deref(),t.tank){Ok(c)=>Some(c),Err(e)=>{eprintln!("cockpit: {e}");None}});

@@ -33,6 +33,8 @@ struct Env {
     ambient: f32,
     sun_dir: vec3<f32>,
     unlit: f32,
+    sky_uv: vec2<f32>,
+    _pad2: vec2<f32>,
 };
 @group(2) @binding(0) var<uniform> env: Env;
 
@@ -94,9 +96,30 @@ fn shade(base: vec3<f32>, world_pos: vec3<f32>, world_normal: vec3<f32>, soft_no
 }
 
 @fragment fn fs_sky(i: VOut) -> @location(0) vec4<f32> {
-    let c = textureSample(tex, smp, i.uv) * tint;
-    let col = c.rgb * mix(env.sun_color, vec3<f32>(1.0, 1.0, 1.0), 0.25);
+    let c = textureSample(tex, smp, i.uv + env.sky_uv) * tint;
+    let dir = normalize(i.world_pos - env.cam_pos);
+    let horizon = clamp(dir.z * 3.5 + 0.15, 0.0, 1.0);
+    let sky_lit = c.rgb * mix(env.sun_color, vec3<f32>(1.0, 1.0, 1.0), 0.18);
+    let col = mix(env.fog_color, sky_lit, horizon);
     return vec4<f32>(col, 1.0);
+}
+"#;
+
+/// 2D textured UI sprite / mirror layer in clip space.
+const SPRITE_SHADER: &str = r#"
+@group(0) @binding(0) var tex: texture_2d<f32>;
+@group(0) @binding(1) var smp: sampler;
+struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
+@vertex fn vs(@location(0) p: vec2<f32>, @location(1) uv: vec2<f32>) -> VOut {
+    var o: VOut;
+    o.pos = vec4<f32>(p, 0.0, 1.0);
+    o.uv = uv;
+    return o;
+}
+@fragment fn fs(i: VOut) -> @location(0) vec4<f32> {
+    let c = textureSample(tex, smp, i.uv);
+    if (c.a < 0.01) { discard; }
+    return c;
 }
 "#;
 
@@ -117,6 +140,32 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) color: vec4<f32> }
 struct HudVertex {
     pos: [f32; 2],
     color: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct SpriteVertex {
+    pos: [f32; 2],
+    uv: [f32; 2],
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct SpriteId(usize);
+
+/// A 2D textured rectangle drawn in window pixels (origin top-left).
+#[derive(Clone, Copy, Debug)]
+pub struct UiSprite {
+    pub sprite: SpriteId,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub flip_x: bool,
+}
+
+struct SpriteEntry {
+    bind: wgpu::BindGroup,
+    render_target: Option<(wgpu::TextureView, (u32, u32))>,
 }
 
 #[repr(C)]
@@ -175,6 +224,8 @@ pub struct EnvParams {
     pub ambient: f32,
     pub sun_dir: [f32; 3],
     pub unlit: f32,
+    pub sky_uv: [f32; 2],
+    pub _pad2: [f32; 2],
 }
 
 impl Default for EnvParams {
@@ -192,6 +243,8 @@ impl Default for EnvParams {
             ambient: 1.0,
             sun_dir: [0.4, 0.5, 0.77],
             unlit: 1.0,
+            sky_uv: [0.0, 0.0],
+            _pad2: [0.0, 0.0],
         }
     }
 }
@@ -199,6 +252,7 @@ impl Default for EnvParams {
 pub struct Renderer {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
+    format: wgpu::TextureFormat,
     pipeline: wgpu::RenderPipeline,
     pipeline_blend: wgpu::RenderPipeline,
     pipeline_sky: wgpu::RenderPipeline,
@@ -214,6 +268,10 @@ pub struct Renderer {
     depth: Option<(wgpu::TextureView, (u32, u32))>,
     hud_pipeline: wgpu::RenderPipeline,
     hud: Vec<crate::hud::Rect>,
+    sprite_layout: wgpu::BindGroupLayout,
+    sprite_pipeline: wgpu::RenderPipeline,
+    sprite_bank: Vec<SpriteEntry>,
+    sprites: Vec<UiSprite>,
     movie: crate::movie::Layer,
     sky_color: [f64; 3],
 }
@@ -350,8 +408,67 @@ impl Renderer {
             multiview: None,
             cache: None,
         });
+        let sprite_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("sprite"),
+            source: wgpu::ShaderSource::Wgsl(SPRITE_SHADER.into()),
+        });
+        let sprite_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("sprite_layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let sprite_pl_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[&sprite_layout],
+            push_constant_ranges: &[],
+        });
+        let sprite_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("sprite"),
+            layout: Some(&sprite_pl_layout),
+            vertex: wgpu::VertexState {
+                module: &sprite_shader,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<SpriteVertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2],
+                }],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &sprite_shader,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview: None,
+            cache: None,
+        });
         let movie = crate::movie::Layer::new(&device, format);
-        Self { device, queue, pipeline, pipeline_blend, pipeline_sky, obj_layout, mat_layout, env_buf, env_bind, env, sampler, white, objects: Vec::new(), texture_sets: Vec::new(), depth: None, hud_pipeline, hud: Vec::new(), movie, sky_color: [0.45, 0.6, 0.8] }
+        Self { device, queue, format, pipeline, pipeline_blend, pipeline_sky, obj_layout, mat_layout, env_buf, env_bind, env, sampler, white, objects: Vec::new(), texture_sets: Vec::new(), depth: None, hud_pipeline, hud: Vec::new(), sprite_layout, sprite_pipeline, sprite_bank: Vec::new(), sprites: Vec::new(), movie, sky_color: [0.45, 0.6, 0.8] }
     }
 
     /// Upload a scene's geometry and textures and return a handle to place it with [`set_model`](Self::set_model).
@@ -510,6 +627,179 @@ impl Renderer {
         self.objects[id.0].sky = sky;
     }
 
+    /// Build a smooth 3D sky dome hemisphere textured with an original cloud texture (e.g. `txr\sky2.txr`).
+    pub fn add_sky_dome(&mut self, width: u32, height: u32, rgba: &[u8]) -> ObjectId {
+        let view = upload(&self.device, &self.queue, width, height, rgba);
+        let tint_buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents: bytemuck::cast_slice(&[1.0f32; 4]),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("sky_dome_mat"),
+            layout: &self.mat_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry { binding: 2, resource: tint_buf.as_entire_binding() },
+            ],
+        });
+        let segs_az = 32usize;
+        let segs_el = 12usize;
+        let radius = 140.0f32;
+        let pt = |ia: usize, ie: usize| -> GpuVertex {
+            let az = (ia as f32 / segs_az as f32) * std::f32::consts::TAU;
+            let el = -0.15 + (ie as f32 / segs_el as f32) * (std::f32::consts::FRAC_PI_2 + 0.14);
+            let ce = el.cos();
+            let pos = [radius * ce * az.cos(), radius * ce * az.sin(), radius * el.sin()];
+            let u = (ia as f32 / segs_az as f32) * 3.0;
+            let v = 1.0 - (ie as f32 / segs_el as f32);
+            let uv = [u, v];
+            GpuVertex { pos, uv, normal: [0.0, 0.0, 1.0] }
+        };
+        let mut verts = Vec::with_capacity(segs_az * segs_el * 6);
+        for ie in 0..segs_el {
+            for ia in 0..segs_az {
+                let (v00, v10, v11, v01) = (pt(ia, ie), pt(ia + 1, ie), pt(ia + 1, ie + 1), pt(ia, ie + 1));
+                verts.extend_from_slice(&[v00, v10, v11, v00, v11, v01]);
+            }
+        }
+        let batch = DrawBatch {
+            blend: false,
+            vbuf: self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("sky_dome"),
+                contents: bytemuck::cast_slice(&verts),
+                usage: wgpu::BufferUsages::VERTEX,
+            }),
+            count: verts.len() as u32,
+            bind,
+        };
+        let mvp = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("sky_mvp"),
+            size: std::mem::size_of::<ObjectUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let obj_bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.obj_layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: mvp.as_entire_binding() }],
+        });
+        self.objects.push(Object { batches: vec![batch], mvp, bind: obj_bind, model: Mat4::IDENTITY, visible: true, cockpit: false, sky: true });
+        ObjectId(self.objects.len() - 1)
+    }
+
+    /// Upload an RGBA8 2D UI sprite texture (e.g. decoded `.msk` from `COMMON/esc16.RES`).
+    pub fn upload_sprite(&mut self, width: u32, height: u32, rgba: &[u8]) -> SpriteId {
+        let view = upload(&self.device, &self.queue, width, height, rgba);
+        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("sprite_bind"),
+            layout: &self.sprite_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+            ],
+        });
+        self.sprite_bank.push(SpriteEntry { bind, render_target: None });
+        SpriteId(self.sprite_bank.len() - 1)
+    }
+
+    /// Allocate an offscreen texture that can be rendered into by [`render_mirror`] and drawn as a [`UiSprite`].
+    pub fn create_mirror_target(&mut self, size: (u32, u32)) -> SpriteId {
+        let tex = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("mirror_rt"),
+            size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = tex.create_view(&Default::default());
+        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("mirror_bind"),
+            layout: &self.sprite_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+            ],
+        });
+        self.sprite_bank.push(SpriteEntry { bind, render_target: Some((view, size)) });
+        SpriteId(self.sprite_bank.len() - 1)
+    }
+
+    /// Render the 3D world (without cockpit or HUD) into a mirror render target.
+    pub fn render_mirror(&mut self, mirror: SpriteId, view_proj: Mat4) {
+        let Some((target_view, size)) = self.sprite_bank.get(mirror.0).and_then(|e| e.render_target.as_ref()).map(|(v, s)| (v.clone(), *s)) else { return };
+        self.queue.write_buffer(&self.env_buf, 0, bytemuck::bytes_of(&self.env));
+        for o in &self.objects {
+            let mvp = view_proj * o.model;
+            let u = ObjectUniform { mvp: mvp.to_cols_array(), model: o.model.to_cols_array() };
+            self.queue.write_buffer(&o.mvp, 0, bytemuck::bytes_of(&u));
+        }
+        let depth_tex = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("mirror_depth"),
+            size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Depth32Float,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let depth_view = depth_tex.create_view(&Default::default());
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("mirror"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color { r: self.sky_color[0], g: self.sky_color[1], b: self.sky_color[2], a: 1.0 }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth_view,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_pipeline(&self.pipeline_sky);
+            pass.set_bind_group(2, &self.env_bind, &[]);
+            for o in self.objects.iter().filter(|o| o.visible && o.sky) {
+                pass.set_bind_group(0, &o.bind, &[]);
+                for b in &o.batches {
+                    pass.set_bind_group(1, &b.bind, &[]);
+                    pass.set_vertex_buffer(0, b.vbuf.slice(..));
+                    pass.draw(0..b.count, 0..1);
+                }
+            }
+            for blended in [false, true] {
+                pass.set_pipeline(if blended { &self.pipeline_blend } else { &self.pipeline });
+                pass.set_bind_group(2, &self.env_bind, &[]);
+                for o in self.objects.iter().filter(|o| o.visible && !o.sky && !o.cockpit) {
+                    pass.set_bind_group(0, &o.bind, &[]);
+                    for b in o.batches.iter().filter(|b| b.blend == blended) {
+                        pass.set_bind_group(1, &b.bind, &[]);
+                        pass.set_vertex_buffer(0, b.vbuf.slice(..));
+                        pass.draw(0..b.count, 0..1);
+                    }
+                }
+            }
+        }
+        self.queue.submit([enc.finish()]);
+    }
+
+    /// Set the 2D textured UI sprites (mirrors, pager, big digits) drawn over the scene.
+    pub fn set_sprites(&mut self, sprites: Vec<UiSprite>) {
+        self.sprites = sprites;
+    }
+
     /// What the 2D layer shows over the scene from the next frame on (window pixels).
     pub fn set_hud(&mut self, rects: Vec<crate::hud::Rect>) {
         self.hud = rects;
@@ -652,6 +942,46 @@ impl Renderer {
             pass.set_pipeline(&self.hud_pipeline);
             pass.set_vertex_buffer(0, vbuf.slice(..));
             pass.draw(0..verts.len() as u32, 0..1);
+        }
+        if !self.sprites.is_empty() {
+            let (w, h) = (size.0 as f32, size.1 as f32);
+            let clip = |x: f32, y: f32| [x / w * 2.0 - 1.0, 1.0 - y / h * 2.0];
+            let mut verts = Vec::with_capacity(self.sprites.len() * 6);
+            for s in &self.sprites {
+                let (u0, u1) = if s.flip_x { (1.0, 0.0) } else { (0.0, 1.0) };
+                let (a, b, c, d) = (
+                    SpriteVertex { pos: clip(s.x, s.y), uv: [u0, 0.0] },
+                    SpriteVertex { pos: clip(s.x + s.w, s.y), uv: [u1, 0.0] },
+                    SpriteVertex { pos: clip(s.x + s.w, s.y + s.h), uv: [u1, 1.0] },
+                    SpriteVertex { pos: clip(s.x, s.y + s.h), uv: [u0, 1.0] },
+                );
+                verts.extend_from_slice(&[a, b, c, a, c, d]);
+            }
+            let vbuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("sprites"),
+                contents: bytemuck::cast_slice(&verts),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("sprites"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_pipeline(&self.sprite_pipeline);
+            pass.set_vertex_buffer(0, vbuf.slice(..));
+            for (idx, s) in self.sprites.iter().enumerate() {
+                if let Some(entry) = self.sprite_bank.get(s.sprite.0) {
+                    pass.set_bind_group(0, &entry.bind, &[]);
+                    let start = (idx * 6) as u32;
+                    pass.draw(start..start + 6, 0..1);
+                }
+            }
         }
         self.queue.submit([enc.finish()]);
     }
